@@ -14,6 +14,8 @@ MAX_EVENTS = 2000
 MAX_LOGS = 2000
 MAX_DRIFT = 200
 MAX_BLOCKS = 500
+MAX_ASSETS = 5000
+MAX_REPORTED_DRIFT = 2000
 
 RULES_DIR = Path(__file__).resolve().parents[2] / "engine" / "rules"
 
@@ -139,6 +141,10 @@ class LiveTelemetryStore:
             for ip in (src_ip, dst_ip):
                 if not ip:
                     continue
+                if ip not in self.assets and len(self.assets) >= MAX_ASSETS:
+                    oldest_ip = min(self.assets, key=lambda k: self.assets[k]["last_seen"])
+                    self.assets.pop(oldest_ip, None)
+                    self._baseline_snapshot.pop(oldest_ip, None)
                 observation = self.assets.setdefault(ip, {
                     "ip": ip,
                     "first_seen": timestamp,
@@ -153,10 +159,10 @@ class LiveTelemetryStore:
                 observation["bytes"] += entry["size"] or 0
                 if packet.get("protocol"):
                     observation["protocols"][str(packet["protocol"])] += 1
-                if ip == dst_ip and packet.get("dst_port") is not None:
+                if ip == dst_ip and packet.get("dst_port") is not None and len(observation["ports"]) < 1024:
                     observation["ports"].add(int(packet["dst_port"]))
 
-            self._update_drift(timestamp)
+            self._update_drift(timestamp, candidate_ips=(src_ip, dst_ip))
             self.logs["traffic"].append({
                 "timestamp": _iso_time(timestamp),
                 "level": "INFO",
@@ -166,9 +172,15 @@ class LiveTelemetryStore:
 
         return entry
 
-    def _update_drift(self, timestamp):
-        for ip, observation in self.assets.items():
-            ports = set(observation["ports"])
+    def _update_drift(self, timestamp, candidate_ips=None):
+        ips = candidate_ips if candidate_ips is not None else list(self.assets.keys())
+        for ip in ips:
+            if not ip:
+                continue
+            observation = self.assets.get(ip)
+            if not observation:
+                continue
+            ports = observation["ports"]
             if observation["packet_count"] < 20 or not ports:
                 continue
             baseline = self._baseline_snapshot.get(ip)
@@ -180,6 +192,8 @@ class LiveTelemetryStore:
                 key = (ip, port)
                 if key in self._reported_drift:
                     continue
+                if len(self._reported_drift) >= MAX_REPORTED_DRIFT:
+                    self._reported_drift.clear()
                 self._reported_drift.add(key)
                 self.drift.append({
                     "asset_ip": ip,
