@@ -97,7 +97,7 @@ def test_linux_requires_iptables_and_privileges(runner_calls, monkeypatch):
     assert runner_calls == []
 
     monkeypatch.setattr(blocker.shutil, "which", lambda command: "/sbin/iptables")
-    monkeypatch.setattr(blocker.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(blocker.os, "geteuid", lambda: 1000, raising=False)
     denied = blocker.block_ip("192.0.2.14")
     assert denied["ok"] is False
     assert "root" in denied["message"].lower()
@@ -107,7 +107,7 @@ def test_linux_requires_iptables_and_privileges(runner_calls, monkeypatch):
 def test_linux_uses_iptables_argument_array(runner_calls, monkeypatch):
     monkeypatch.setattr(blocker.sys, "platform", "linux")
     monkeypatch.setattr(blocker.shutil, "which", lambda command: "/sbin/iptables")
-    monkeypatch.setattr(blocker.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(blocker.os, "geteuid", lambda: 0, raising=False)
     result = blocker.block_ip("192.0.2.15")
     assert result["ok"] is True
     args, kwargs = runner_calls[0]

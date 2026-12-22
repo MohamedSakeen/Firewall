@@ -1,40 +1,18 @@
-import json
-from pathlib import Path
-import logging
+"""Dynamic firewall check entrypoint backed by FirewallPolicyService."""
 
-logger = logging.getLogger(__name__)
+from __future__ import annotations
 
-
-def _load_rules():
-    candidates = [
-        Path(__file__).parents[1] / "rules" / "firewall" / "rules.json",
-    ]
-    for p in candidates:
-        try:
-            if p.exists():
-                with p.open("r", encoding="utf-8") as f:
-                    return json.load(f)
-        except Exception as e:
-            logger.warning(f"Failed to load rules from {p}: {e}")
-            return {}
-    logger.warning("No firewall rules file found; using empty rules set.")
-    return {}
+from engine.firewall.policy_service import global_firewall_policy
 
 
-rules = _load_rules()
-
-blocked_ips = rules.get("blocked_ips", [])
-blocked_ports = rules.get("blocked_ports", [])
-
-if not isinstance(blocked_ips, list):
-    raise TypeError("rules['blocked_ips'] must be a list (or missing)")
-if not isinstance(blocked_ports, list):
-    raise TypeError("rules['blocked_ports'] must be a list (or missing)")
+def reload_rules():
+    return global_firewall_policy.reload()
 
 
-def check_packet(src_ip, dst_port):
-    if src_ip in blocked_ips:
-        return "Blocked IP Address"
-    if dst_port in blocked_ports:
-        return "Blocked Port"
-    return "ALLOWED"
+def check_packet(src_ip, dst_port, protocol=None, direction="IN"):
+    return global_firewall_policy.evaluate(
+        src_ip=src_ip,
+        dst_port=dst_port,
+        protocol=protocol,
+        direction=direction,
+    )

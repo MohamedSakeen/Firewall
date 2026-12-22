@@ -1,48 +1,36 @@
+"""Dynamic firewall policy API supporting CIDR, port, protocol, direction, and OS sync."""
+
+from __future__ import annotations
+
 import ipaddress
-import json
 import logging
-import os
-import tempfile
+
 from pathlib import Path
 
 from flask import Blueprint, jsonify, request
 
-firewall_bp = Blueprint("firewall", __name__, url_prefix="/api")
+from engine.firewall.policy_service import global_firewall_policy
 
+firewall_bp = Blueprint("firewall", __name__, url_prefix="/api")
 BASE = Path(__file__).resolve().parent.parent.parent / "engine" / "rules" / "firewall"
 logger = logging.getLogger(__name__)
 
-
-def _atomic_write_json(path, payload):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+ALLOWED_FIELDS = {"src", "port", "protocol", "direction", "action", "enabled", "enforce_os", "description", "rule_id"}
 
 
 def _validate_src(value):
     if isinstance(value, bool) or not isinstance(value, str):
         return None
-    value = value.strip()
-    if not value:
+    text = value.strip()
+    if not text:
         return None
-    if value.upper() == "ANY":
+    if text.upper() == "ANY":
         return "ANY"
     try:
-        return str(ipaddress.ip_address(value))
+        return str(ipaddress.ip_address(text))
     except ValueError:
         try:
-            return str(ipaddress.ip_network(value, strict=False))
+            return str(ipaddress.ip_network(text, strict=False))
         except ValueError:
             return None
 
@@ -53,116 +41,95 @@ def _validate_port(value):
     if isinstance(value, int):
         port = value
     elif isinstance(value, str):
-        value = value.strip()
-        if value.upper() == "ANY":
+        text = value.strip()
+        if text.upper() == "ANY":
             return "ANY"
-        if not value.isdigit():
+        if not text.isdigit():
             return None
-        port = int(value)
+        port = int(text)
     else:
         return None
     return port if 1 <= port <= 65535 else None
 
 
-def _request_rule(data):
-    if not isinstance(data, dict) or set(data) - {"src", "port"} or not data:
-        return None
-    result = {}
-    if "src" in data:
-        src = _validate_src(data["src"])
-        if src is None:
-            return None
-        result["src"] = src
-    if "port" in data:
-        port = _validate_port(data["port"])
-        if port is None:
-            return None
-        result["port"] = port
-    return result
-
-
-def _load_rules(path):
-    if not path.exists():
-        return {"blocked_ips": [], "blocked_ports": []}
-    with path.open("r", encoding="utf-8") as f:
-        data = json.load(f)
-    if not isinstance(data, dict):
-        raise ValueError("rule file has an unexpected shape")
-    for key in ("blocked_ips", "blocked_ports"):
-        if not isinstance(data.get(key), list):
-            data[key] = []
-    return data
-
-
 @firewall_bp.route("/firewall/rules", methods=["GET"])
 def get_firewall_rules():
-    path = BASE / "rules.json"
-    if not path.exists():
-        return jsonify({"blocked_ips": [], "blocked_ports": []})
-    try:
-        with path.open("r", encoding="utf-8") as f:
-            data = json.load(f)
-        return jsonify(data)
-    except Exception:
-        logger.warning("could not read firewall rules")
-        return jsonify({"blocked_ips": [], "blocked_ports": []})
+    global_firewall_policy._rules_json_path = BASE / "rules.json"
+    return jsonify(global_firewall_policy.legacy_view())
 
 
 @firewall_bp.route("/firewall/rules", methods=["POST"])
 def add_firewall_rule():
-    rule = _request_rule(request.get_json(silent=True))
-    if rule is None:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data or (set(data) - ALLOWED_FIELDS):
         return jsonify({"error": "invalid rule"}), 400
 
-    path = BASE / "rules.json"
-    try:
-        rules_data = _load_rules(path)
-    except Exception:
-        logger.warning("could not read firewall rules for update")
-        return jsonify({"error": "unable to update rules"}), 500
+    src = _validate_src(data["src"]) if "src" in data else "ANY"
+    if "src" in data and src is None:
+        return jsonify({"error": "invalid src"}), 400
 
-    src = rule.get("src")
-    port = rule.get("port")
-    if src is not None and src != "ANY" and src not in rules_data["blocked_ips"]:
-        rules_data["blocked_ips"].append(src)
-    if port is not None and port != "ANY" and port not in rules_data["blocked_ports"]:
-        rules_data["blocked_ports"].append(port)
+    port = None
+    if "port" in data:
+        port = _validate_port(data["port"])
+        if port is None:
+            return jsonify({"error": "invalid port"}), 400
+        if port == "ANY":
+            port = None
+
+    if src == "ANY" and port is None:
+        return jsonify({"error": "specify src or port (cannot both be ANY)"}), 400
 
     try:
-        _atomic_write_json(path, rules_data)
+        global_firewall_policy._rules_json_path = BASE / "rules.json"
+        result = global_firewall_policy.add_rule(
+            src=src,
+            port=port,
+            protocol=data.get("protocol", "ANY"),
+            direction=data.get("direction", "IN"),
+            action=data.get("action", "BLOCK"),
+            enabled=bool(data.get("enabled", True)),
+            enforce_os=bool(data.get("enforce_os", False)),
+            description=data.get("description", ""),
+            rule_id=data.get("rule_id"),
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     except Exception:
-        logger.exception("could not write firewall rules")
+        logger.exception("could not add firewall rule")
         return jsonify({"error": "unable to save rules"}), 500
 
-    return jsonify({"status": "saved", "rules": rules_data})
+    response = {
+        "status": "saved",
+        "rule": result["rule"],
+        "rules": global_firewall_policy.legacy_view(),
+    }
+    if result.get("os_enforcement") is not None:
+        response["os_enforcement"] = result["os_enforcement"]
+    return jsonify(response)
 
 
 @firewall_bp.route("/firewall/rules/delete", methods=["POST"])
 def delete_firewall_rule():
-    rule = _request_rule(request.get_json(silent=True))
-    if rule is None:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data or (set(data) - {"rule_id", "src", "port"}):
         return jsonify({"error": "invalid rule"}), 400
 
-    path = BASE / "rules.json"
-    if not path.exists():
-        return jsonify({"status": "error", "message": "File not found"}), 404
-    try:
-        rules_data = _load_rules(path)
-    except Exception:
-        logger.warning("could not read firewall rules for update")
-        return jsonify({"error": "unable to update rules"}), 500
+    rule_id = data.get("rule_id")
+    src = _validate_src(data["src"]) if "src" in data else None
+    if "src" in data and src is None:
+        return jsonify({"error": "invalid src"}), 400
+    port = _validate_port(data["port"]) if "port" in data else None
+    if "port" in data and port is None:
+        return jsonify({"error": "invalid port"}), 400
+    if src == "ANY":
+        src = None
+    if port == "ANY":
+        port = None
 
-    src = rule.get("src")
-    port = rule.get("port")
-    if src is not None and src in rules_data["blocked_ips"]:
-        rules_data["blocked_ips"].remove(src)
-    if port is not None and port in rules_data["blocked_ports"]:
-        rules_data["blocked_ports"].remove(port)
-
-    try:
-        _atomic_write_json(path, rules_data)
-    except Exception:
-        logger.exception("could not write firewall rules")
-        return jsonify({"error": "unable to save rules"}), 500
-
-    return jsonify({"status": "deleted", "rules": rules_data})
+    global_firewall_policy._rules_json_path = BASE / "rules.json"
+    removed = global_firewall_policy.delete_rule(rule_id=rule_id, src=src, port=port)
+    return jsonify({
+        "status": "deleted",
+        "removed": removed,
+        "rules": global_firewall_policy.legacy_view(),
+    })
