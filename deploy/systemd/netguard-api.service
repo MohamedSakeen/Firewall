@@ -1,5 +1,5 @@
 [Unit]
-Description=NetGuard local API
+Description=ValaiAran local API
 After=network.target
 
 [Service]

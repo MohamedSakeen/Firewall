@@ -1,4 +1,4 @@
-# NetGuard AI — Smart Firewall, IDS & IPS Suite
+# ValaiAran — Smart Firewall, IDS & IPS Suite
 
 > **STATUS: local lab / single-host project. Not production-ready.**
 >

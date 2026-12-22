@@ -1,5 +1,5 @@
 [Unit]
-Description=NetGuard capture worker (capture is opt-in)
+Description=ValaiAran capture worker (capture is opt-in)
 After=network.target
 
 [Service]
