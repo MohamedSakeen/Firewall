@@ -175,6 +175,27 @@ def record_event(event_type, payload=None):
         return int(cursor.lastrowid)
 
 
+def record_events_batch(items):
+    """Insert multiple (event_type, payload) tuples inside one SQLite transaction."""
+    if not items:
+        return 0
+    prepared = []
+    for event_type, payload in items:
+        normalized = _validate_event_type(event_type)
+        data = {} if payload is None else payload
+        if not isinstance(data, dict):
+            raise ValueError("payload must be a mapping")
+        prepared.append((utc_now(), normalized, _source_ip(data), _details_json(data)))
+    ensure_event_schema()
+    with db_connection() as conn:
+        conn.executemany(
+            "INSERT INTO events (timestamp, event_type, source_ip, details) "
+            "VALUES (?, ?, ?, ?)",
+            prepared,
+        )
+    return len(prepared)
+
+
 def _row_to_event(row):
     try:
         details = json.loads(row["details"])

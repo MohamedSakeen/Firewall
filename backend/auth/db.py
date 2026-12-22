@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = BACKEND_DIR / "data" / "firewall.db"
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Durable event types accepted by storage.events. Kept here so the SQL CHECK
 # constraint and the Python allow-list cannot drift apart.
@@ -101,12 +101,160 @@ CREATE INDEX IF NOT EXISTS idx_response_actions_status ON response_actions(statu
 CREATE INDEX IF NOT EXISTS idx_response_actions_ip ON response_actions(ip);
 """
 
+PLATFORM_STATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS firewall_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_id TEXT NOT NULL UNIQUE,
+    src TEXT NOT NULL DEFAULT 'ANY',
+    port INTEGER,
+    protocol TEXT NOT NULL DEFAULT 'ANY',
+    direction TEXT NOT NULL DEFAULT 'IN',
+    action TEXT NOT NULL DEFAULT 'BLOCK',
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    enforce_os INTEGER NOT NULL DEFAULT 0 CHECK (enforce_os IN (0, 1)),
+    description TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS active_bans (
+    ip TEXT PRIMARY KEY,
+    reason TEXT NOT NULL DEFAULT '',
+    duration REAL NOT NULL,
+    start_time REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    source TEXT NOT NULL DEFAULT 'manual',
+    rule_name TEXT NOT NULL DEFAULT '',
+    action_id TEXT NOT NULL DEFAULT '',
+    blocked_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_active_bans_expires ON active_bans(expires_at);
+
+CREATE TABLE IF NOT EXISTS pending_approvals (
+    action_id TEXT PRIMARY KEY,
+    ip TEXT NOT NULL,
+    action TEXT NOT NULL,
+    duration REAL NOT NULL,
+    severity TEXT,
+    reason TEXT NOT NULL DEFAULT '',
+    risk TEXT NOT NULL DEFAULT 'LOW',
+    mode TEXT NOT NULL DEFAULT 'approval',
+    actor TEXT NOT NULL DEFAULT 'system',
+    status TEXT NOT NULL DEFAULT 'PENDING_APPROVAL',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS shadow_rules (
+    rule_id TEXT PRIMARY KEY,
+    target_ip TEXT NOT NULL,
+    target_port INTEGER,
+    action TEXT NOT NULL DEFAULT 'BLOCK',
+    mode TEXT NOT NULL DEFAULT 'SHADOW',
+    lifecycle_state TEXT NOT NULL DEFAULT 'SHADOW',
+    matches INTEGER NOT NULL DEFAULT 0,
+    legitimate_matches INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    history_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS alerts_state (
+    alert_id TEXT PRIMARY KEY,
+    timestamp TEXT NOT NULL,
+    src_ip TEXT,
+    dst_ip TEXT,
+    dst_port INTEGER,
+    protocol TEXT,
+    attack TEXT,
+    severity TEXT,
+    score REAL,
+    rule_id TEXT,
+    action TEXT,
+    status TEXT NOT NULL DEFAULT 'OPEN',
+    reasons_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_alerts_state_status ON alerts_state(status);
+
+CREATE TABLE IF NOT EXISTS assets (
+    ip TEXT PRIMARY KEY,
+    hostname TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'OBSERVED_ENDPOINT',
+    criticality TEXT NOT NULL DEFAULT 'UNKNOWN',
+    segment TEXT NOT NULL DEFAULT 'LOCAL',
+    owner TEXT NOT NULL DEFAULT 'UNKNOWN',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS asset_relationships (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_ip TEXT NOT NULL,
+    target_ip TEXT NOT NULL,
+    relationship_type TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 0.9,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL,
+    UNIQUE(source_ip, target_ip, relationship_type)
+);
+
+CREATE TABLE IF NOT EXISTS incidents (
+    incident_id TEXT PRIMARY KEY,
+    attacker_ip TEXT NOT NULL,
+    current_stage TEXT,
+    status TEXT NOT NULL DEFAULT 'ACTIVE',
+    severity TEXT,
+    threat_score REAL NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_attacker ON incidents(attacker_ip);
+
+CREATE TABLE IF NOT EXISTS feedback_journal (
+    feedback_id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL,
+    analyst_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    feature_vector_json TEXT,
+    timestamp REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS drift_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_ip TEXT NOT NULL,
+    drift_type TEXT NOT NULL,
+    metric TEXT NOT NULL DEFAULT '',
+    score REAL,
+    details TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'OBSERVED',
+    action_required TEXT NOT NULL DEFAULT 'REVIEW_ASSET_BASELINE',
+    detected_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS model_registry (
+    model_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version TEXT,
+    dataset_version TEXT,
+    status TEXT NOT NULL DEFAULT 'UNKNOWN',
+    artifact_path TEXT,
+    validation_metrics_json TEXT NOT NULL DEFAULT '{}',
+    registered_at REAL NOT NULL,
+    last_promoted REAL,
+    updated_at REAL NOT NULL
+);
+"""
+
 # Each entry is applied once, in order, when the database's user_version is
 # lower than its version. New schema changes should add a new migration here.
 MIGRATIONS = {
     1: SCHEMA,
     2: EVENT_SCHEMA,
     3: RESPONSE_ACTION_SCHEMA,
+    4: PLATFORM_STATE_SCHEMA,
 }
 
 
@@ -169,6 +317,7 @@ def init_db():
                 conn.executescript(SCHEMA)
                 conn.executescript(EVENT_SCHEMA)
                 conn.executescript(RESPONSE_ACTION_SCHEMA)
+                conn.executescript(PLATFORM_STATE_SCHEMA)
     try:
         os.chmod(path, 0o600)
     except OSError:
