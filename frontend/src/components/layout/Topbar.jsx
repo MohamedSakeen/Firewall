@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 import { LogOut } from 'lucide-react';
-import { fetchHealth } from '../../services/api';
+import { fetchOpsHealth } from '../../services/api';
 import { logoutUser, selectRole, selectUser } from '../../store/slices/authSlice';
 
 export default function Topbar() {
@@ -18,7 +18,7 @@ export default function Topbar() {
     let mounted = true;
     const checkBackendHealth = async () => {
       try {
-        const data = await fetchHealth();
+        const data = await fetchOpsHealth();
         if (!mounted) return;
         setHealth(data);
         setIsOnline(true);

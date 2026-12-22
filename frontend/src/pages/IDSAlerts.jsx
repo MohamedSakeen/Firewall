@@ -92,7 +92,9 @@ export default function IDSAlerts() {
     setCurrentPage(1);
   };
 
-  const filteredAlerts = alerts.filter(a =>
+  const filteredAlerts = [...alerts].sort((a, b) =>
+    String(b.timestamp || b.event_time || '').localeCompare(String(a.timestamp || a.event_time || ''))
+  ).filter(a =>
     a.src_ip?.includes(search) ||
     a.attack?.toLowerCase().includes(search.toLowerCase()) ||
     a.severity?.toLowerCase().includes(search.toLowerCase())
@@ -271,7 +273,7 @@ export default function IDSAlerts() {
                 </div>
                 <div>
                   <label className="text-[10px] font-medium uppercase tracking-wider block mb-0.5" style={{ color: 'var(--text-muted)' }}>Duration (seconds)</label>
-                  <input type="number" min="1" value={blockDuration} onChange={e => setBlockDuration(e.target.value)} placeholder="Enter duration" style={inputStyle} />
+                  <input type="number" min="1" max="604800" value={blockDuration} onChange={e => setBlockDuration(e.target.value)} placeholder="Enter duration" style={inputStyle} />
                 </div>
                 <button
                   onClick={handleBlockIp}

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { fetchBaselines, fetchDrift, evaluateTrustGate, fetchHealth } from '../services/api';
+import { fetchBaselines, fetchDrift, evaluateTrustGate, fetchOpsHealth } from '../services/api';
 import { connectSocket } from '../services/socket';
 
 const critStyle = (crit) => {
@@ -27,7 +27,13 @@ export default function BehaviorDashboard() {
   const [learningStatus, setLearningStatus] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [trustGateSample, setTrustGateSample] = useState({ anomaly_score: '', threat_score: '' });
+  const [trustGateSample, setTrustGateSample] = useState({
+    anomaly_score: '',
+    threat_score: '',
+    behavior_stability: '0.9',
+    is_quarantined: false,
+    is_malicious: false,
+  });
   const [trustGateResult, setTrustGateResult] = useState(null);
 
   const loadData = useCallback(async () => {
@@ -35,7 +41,7 @@ export default function BehaviorDashboard() {
       const [baseRes, driftRes, healthRes] = await Promise.all([
         fetchBaselines(),
         fetchDrift(),
-        fetchHealth(),
+        fetchOpsHealth(),
       ]);
       setBaselines(Array.isArray(baseRes?.baselines) ? baseRes.baselines : []);
       setDrifts(Array.isArray(driftRes?.drift_events) ? driftRes.drift_events : []);
@@ -62,11 +68,14 @@ export default function BehaviorDashboard() {
   }, [loadData]);
 
   const testTrustGate = async () => {
-    if (trustGateSample.anomaly_score === '' || trustGateSample.threat_score === '') return;
+    if (trustGateSample.anomaly_score === '' || trustGateSample.threat_score === '' || trustGateSample.behavior_stability === '') return;
     try {
       const res = await evaluateTrustGate({
         anomaly_score: Number(trustGateSample.anomaly_score),
         threat_score: Number(trustGateSample.threat_score),
+        behavior_stability: Number(trustGateSample.behavior_stability),
+        is_quarantined: Boolean(trustGateSample.is_quarantined),
+        is_malicious: Boolean(trustGateSample.is_malicious),
       });
       setTrustGateResult(res);
     } catch {
@@ -175,6 +184,23 @@ export default function BehaviorDashboard() {
               <label className="text-[11px] block mb-0.5" style={{ color: 'var(--text-muted)' }}>Threat Score (0-100)</label>
               <input type="number" min="0" max="100" value={trustGateSample.threat_score}
                 onChange={(e) => setTrustGateSample({ ...trustGateSample, threat_score: e.target.value })} style={inputStyle} />
+            </div>
+            <div>
+              <label className="text-[11px] block mb-0.5" style={{ color: 'var(--text-muted)' }}>Behavior Stability (0-1)</label>
+              <input type="number" step="0.05" min="0" max="1" value={trustGateSample.behavior_stability}
+                onChange={(e) => setTrustGateSample({ ...trustGateSample, behavior_stability: e.target.value })} style={inputStyle} />
+            </div>
+            <div className="flex items-center gap-4 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={trustGateSample.is_quarantined}
+                  onChange={(e) => setTrustGateSample({ ...trustGateSample, is_quarantined: e.target.checked })} />
+                Quarantined
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={trustGateSample.is_malicious}
+                  onChange={(e) => setTrustGateSample({ ...trustGateSample, is_malicious: e.target.checked })} />
+                Known malicious
+              </label>
             </div>
             <button
               onClick={testTrustGate}

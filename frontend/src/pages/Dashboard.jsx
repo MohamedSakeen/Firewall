@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import StatCard from '../components/ui/StatCard';
 import ExportMenu from '../components/ui/ExportMenu';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
-import { fetchDashboardStats, fetchRecentAlerts, fetchTrafficSummary, fetchHealth } from '../services/api';
+import { fetchDashboardStats, fetchRecentAlerts, fetchTrafficSummary, fetchOpsHealth } from '../services/api';
 import { connectSocket } from '../services/socket';
 
 const COLORS = ['#EF4444', '#F59E0B', '#3B82F6', '#10B981'];
@@ -41,7 +41,7 @@ export default function Dashboard() {
         fetchDashboardStats(),
         fetchRecentAlerts(),
         fetchTrafficSummary(),
-        fetchHealth(),
+        fetchOpsHealth(),
       ]);
       setStats(statsData);
       setRecentAlerts(Array.isArray(recentData) ? recentData : []);

@@ -82,7 +82,7 @@ export default function RulesManager() {
       <div className="flex justify-between items-center">
         <div>
           <h1 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-heading)]">Rules Manager</h1>
-          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">Signature definitions, Snort/Suricata syntax, and scoring rules</p>
+          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">Validated JSON rule packs with SHA-256 manifest sync and hot-reload</p>
         </div>
         <div className="flex gap-2 items-center">
           <input type="file" ref={fileInputRef} onChange={handleFileImport} accept=".json,.rules,.txt" style={{ display: 'none' }} />
