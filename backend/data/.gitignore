@@ -1,3 +1,6 @@
 # Runtime SQLite database (contains password hashes and audit records).
 *.db
 *.db-*
+
+# Runtime persisted ML models and baselines.
+models/
