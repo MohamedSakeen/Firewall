@@ -22,7 +22,15 @@ def _find_incident(incident_id):
 
 @incidents_bp.route("", methods=["GET"])
 def get_incidents():
-    return jsonify({"incidents": global_event_correlator.get_all_incidents()})
+    incidents = global_event_correlator.get_all_incidents()
+    if not incidents:
+        try:
+            from storage.repositories.state_repo import list_incidents
+
+            incidents = list_incidents(limit=200)
+        except Exception:
+            incidents = []
+    return jsonify({"incidents": incidents})
 
 
 @incidents_bp.route("/priority", methods=["GET", "POST"])

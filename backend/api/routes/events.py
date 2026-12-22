@@ -11,6 +11,22 @@ def get_security_events():
     severity = request.args.get("severity")
 
     filtered = global_live_store.events_snapshot()
+    if not filtered:
+        try:
+            from storage.events import list_events
+
+            rows = list_events(limit=200, event_type="security_event")
+            filtered = [
+                {
+                    "timestamp": row["timestamp"],
+                    "time_str": row["timestamp"],
+                    "source_ip": row.get("source_ip"),
+                    **(row.get("details") or {}),
+                }
+                for row in rows
+            ]
+        except Exception:
+            filtered = []
     if source:
         filtered = [event for event in filtered if event.get("source_category") == source.lower()]
     if severity:

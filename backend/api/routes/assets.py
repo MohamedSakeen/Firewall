@@ -34,11 +34,25 @@ def manage_assets():
             segment=data.get("segment", "INTERNAL"),
             owner=data.get("owner", "IT"),
         )
+        try:
+            from storage.repositories.state_repo import upsert_asset
+
+            upsert_asset(asset)
+        except Exception:
+            pass
         return jsonify({"status": "SUCCESS", "asset": asset})
 
     baselines = {baseline.get("ip"): baseline for baseline in global_live_store.baselines()}
+    known_assets = list(global_asset_manager.list_all_assets())
+    if not known_assets:
+        try:
+            from storage.repositories.state_repo import list_assets
+
+            known_assets = list_assets()
+        except Exception:
+            known_assets = []
     assets = []
-    for asset in global_asset_manager.list_all_assets():
+    for asset in known_assets:
         record = dict(asset)
         observation = baselines.get(asset.get("ip"), {})
         record["packet_count"] = observation.get("sample_count", 0)

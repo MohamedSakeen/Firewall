@@ -12,9 +12,29 @@ def _endpoint(address, port):
     return f"{address}:{port}"
 
 
+def _packets_data(limit=200):
+    live = global_live_store.packets_snapshot(limit=limit)
+    if live:
+        return live
+    try:
+        from storage.events import list_events
+
+        rows = list_events(limit=limit, event_type="packet")
+        return [
+            {
+                "timestamp": row["timestamp"],
+                "time": row["timestamp"],
+                **(row.get("details") or {}),
+            }
+            for row in reversed(rows)
+        ]
+    except Exception:
+        return []
+
+
 @traffic_bp.route("/traffic")
 def get_traffic():
-    return jsonify(global_live_store.packets_snapshot())
+    return jsonify(_packets_data(limit=200))
 
 
 @traffic_bp.route("/traffic/summary")
@@ -43,4 +63,4 @@ def get_traffic_summary():
 
 @traffic_bp.route("/traffic/live")
 def get_live_traffic():
-    return jsonify(global_live_store.packets_snapshot(limit=50))
+    return jsonify(_packets_data(limit=50))

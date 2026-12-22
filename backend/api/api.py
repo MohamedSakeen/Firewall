@@ -274,9 +274,15 @@ def create_app():
     app.register_blueprint(auth_bp)
 
     _configure_auth(app)
+    from engine.firewall.blocker import sync_blocked_ips_from_db
+    from engine.firewall.policy_service import global_firewall_policy
+    from engine.IPS.ban_tracker import hydrate_from_db
     from engine.IPS.response_controller import configure_autonomy_level
 
     configure_autonomy_level()
+    sync_blocked_ips_from_db()
+    hydrate_from_db()
+    global_firewall_policy.reload()
     prune_expired_events(app.logger)
     prune_log_files(log=app.logger)
 
@@ -310,146 +316,16 @@ def create_app():
     app.after_request(_apply_secure_headers)
     app.after_request(_record_request_metrics)
     socketio.init_app(app, cors_allowed_origins=origins)
+    from api.services.socket_auth import register_socket_auth
+
+    register_socket_auth(socketio)
     return app
 
 
 def _run_sniffer():
-    from scapy.all import sniff
-    from scapy.layers.inet import IP
-    from api.services.live_store import global_live_store, packet_direction
-    from api.services.websocket_service import (
-        broadcast_alert,
-        broadcast_incident_updated,
-        broadcast_packet,
-        broadcast_security_event,
-    )
-    from engine.IPS.ban_tracker import get_ban
-    from engine.IDS.detection_pipeline import run_detection_pipeline
-    from engine.firewall.engine import check_packet
-    from engine.flow.flow_tracker import global_flow_tracker
-    from engine.flow.window_aggregator import global_window_aggregator
-    from engine.intelligence.assets.asset_manager import global_asset_manager
-    from engine.intelligence.correlation.event_correlator import global_event_correlator
-    from engine.packet.packet_normalizer import normalize_packet
-    from engine.scoring.score_engine import calculate_threat_score
-    from engine.scoring.threat_tracker import get_threat_event
+    from engine.pipeline.sniffer_runner import run_capture_loop
 
-    def register_observed_asset(ip, direction):
-        if not ip or ip in global_asset_manager.assets:
-            return
-        global_asset_manager.register_asset(
-            ip,
-            hostname="",
-            role="OBSERVED_ENDPOINT",
-            criticality="UNKNOWN",
-            segment="LOCAL" if direction in ("RX", "INTERNAL", "TX") else "REMOTE",
-            owner="UNKNOWN",
-        )
-
-    def _process_packet(packet):
-        if IP not in packet:
-            return
-
-        normalized = normalize_packet(packet)
-        src_ip = normalized.get("src_ip")
-        dst_ip = normalized.get("dst_ip")
-        if not src_ip or not dst_ip:
-            return
-
-        ops_metrics.increment("packets")
-        normalized["size"] = len(bytes(packet))
-        normalized["payload_size"] = len(bytes(packet.payload))
-        flow = global_flow_tracker.process_packet(normalized)
-        if flow is not None:
-            global_window_aggregator.add_flow_sample(flow.to_dict())
-
-        direction = packet_direction(src_ip, dst_ip)
-        register_observed_asset(src_ip, direction)
-        register_observed_asset(dst_ip, direction)
-
-        firewall_result = check_packet(src_ip, normalized.get("dst_port"))
-        alerts = run_detection_pipeline(normalized, packet)
-        threat_events = get_threat_event(src_ip)
-        score = calculate_threat_score(threat_events) if threat_events else 0
-
-        entry = global_live_store.record_packet(normalized, normalized["size"], firewall_result, score)
-        broadcast_packet(entry)
-        _persist_event("packet", {
-            "src_ip": src_ip,
-            "dst_ip": dst_ip,
-            "src_port": normalized.get("src_port"),
-            "dst_port": normalized.get("dst_port"),
-            "protocol": normalized.get("protocol"),
-            "size": normalized["size"],
-            "direction": direction,
-            "decision": firewall_result,
-            "score": score,
-        })
-
-        for alert in alerts:
-            ops_metrics.increment("alerts")
-            ban = get_ban(src_ip)
-            action = "BLOCK" if ban else "ALERT"
-            record, event = global_live_store.record_alert(
-                alert,
-                destination_ip=dst_ip,
-                destination_port=normalized.get("dst_port"),
-                protocol=normalized.get("protocol"),
-                action=action,
-            )
-            severity = str(record.get("severity") or "").upper()
-            if severity in {"HIGH", "CRITICAL"}:
-                _safe_alert(
-                    "critical" if severity == "CRITICAL" else "high",
-                    "IDS alert",
-                    f"severity={severity}",
-                )
-            incident = global_event_correlator.process_alert(record)
-            broadcast_alert(record)
-            broadcast_security_event(event)
-            _persist_event("alert", {
-                "alert_id": record.get("alert_id"),
-                "src_ip": src_ip,
-                "dst_ip": dst_ip,
-                "attack": record.get("attack"),
-                "severity": record.get("severity"),
-                "score": record.get("score"),
-                "action": action,
-            })
-            _persist_event("security_event", {
-                "event_id": event.get("event_id"),
-                "event_type": event.get("event_type"),
-                "src_ip": event.get("source_ip"),
-                "dst_ip": event.get("destination_ip"),
-                "severity": event.get("severity"),
-                "threat_score": event.get("threat_score"),
-            })
-            if incident is not None:
-                incident_data = incident.to_dict()
-                broadcast_incident_updated(incident_data)
-                _persist_event("incident", {
-                    "incident_id": incident_data.get("incident_id"),
-                    "src_ip": incident_data.get("attacker_ip"),
-                    "status": incident_data.get("status"),
-                    "severity": incident_data.get("severity"),
-                    "threat_score": incident_data.get("threat_score"),
-                })
-
-    def process_packet(packet):
-        try:
-            _process_packet(packet)
-        except Exception:
-            ops_metrics.increment("sniffer_errors")
-            logger.exception("packet processing failed; capture continues")
-
-    ops_metrics.set_gauge("sniffer_active", 1)
-    try:
-        sniff(prn=process_packet, store=False)
-    except Exception:
-        ops_metrics.increment("sniffer_errors")
-        logger.exception("Packet capture unavailable; live traffic ingestion is disabled")
-    finally:
-        ops_metrics.set_gauge("sniffer_active", 0)
+    run_capture_loop()
 
 
 def start_sniffer_if_enabled(app=None):
