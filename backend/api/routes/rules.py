@@ -1,3 +1,7 @@
+"""Rules management API with schema validation, manifest sync, and hot-reload."""
+
+from __future__ import annotations
+
 import json
 import logging
 import os
@@ -7,23 +11,28 @@ from pathlib import Path
 
 from flask import Blueprint, jsonify, request
 
+from engine.firewall.policy_service import global_firewall_policy
+from engine.IDS.suppression import SuppressionConfigError
+from engine.IPS.response_controller import global_response_controller, parse_allowlist
+from engine.rules.ids_pack import RulePackError
+from engine.rules.manifest_manager import save_and_reload_ids_file
+from engine.rules.validator import RuleValidationError
+
 rules_bp = Blueprint("rules", __name__, url_prefix="/api")
 
 BASE = Path(__file__).resolve().parent.parent.parent / "engine" / "rules"
 logger = logging.getLogger(__name__)
 FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.json$")
-
 VALID_TYPES = {"firewall", "ids", "ips", "scoring"}
 
 
 def _resolve_path(rule_type):
-    dir_map = {
+    return {
         "firewall": BASE / "firewall",
         "ids": BASE / "IDS",
         "ips": BASE / "IPS",
         "scoring": BASE / "scoring",
-    }
-    return dir_map.get(rule_type)
+    }.get(rule_type)
 
 
 def _resolve_file(rule_type, filename):
@@ -36,9 +45,7 @@ def _resolve_file(rule_type, filename):
         return None
     base = dir_path.resolve()
     candidate = (base / filename).resolve()
-    if candidate.parent != base:
-        return None
-    return candidate
+    return candidate if candidate.parent == base else None
 
 
 def _atomic_write_json(path, payload):
@@ -167,6 +174,17 @@ def save_rule(rule_type, filename):
     if data is None:
         return jsonify({"error": "invalid JSON"}), 400
 
+    # IDS rule packs require checksum sync + atomic hot-reload to prevent restart crashes.
+    if rule_type == "ids":
+        try:
+            result = save_and_reload_ids_file(filename, data)
+            return jsonify(result)
+        except (RuleValidationError, RulePackError, SuppressionConfigError, ValueError) as exc:
+            return jsonify({"error": str(exc)}), 400
+        except Exception:
+            logger.exception("could not save and reload IDS rule file")
+            return jsonify({"error": "unable to save rule"}), 500
+
     try:
         with path.open("r", encoding="utf-8") as f:
             sample = json.load(f)
@@ -178,7 +196,16 @@ def save_rule(rule_type, filename):
 
     try:
         _atomic_write_json(path, data)
+        if rule_type == "firewall":
+            global_firewall_policy.reload()
+        elif rule_type == "ips" and filename == "whitelist.json":
+            try:
+                allowlist = parse_allowlist(path)
+                global_response_controller._allowlist = allowlist
+                global_response_controller.allowlist_valid = True
+            except (OSError, ValueError):
+                global_response_controller.allowlist_valid = False
     except Exception:
         logger.exception("could not write rule file")
         return jsonify({"error": "unable to save rule"}), 500
-    return jsonify({"status": "saved", "file": filename})
+    return jsonify({"status": "saved", "file": filename, "reloaded": True})
