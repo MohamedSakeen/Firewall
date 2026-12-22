@@ -115,13 +115,20 @@ def get_recommendations():
     action, reason = global_decision_engine.evaluate_response(
         threat_score, asset_criticality=criticality, is_honeypot=is_honeypot
     )
-    return jsonify({
+    result = {
         "threat_score": threat_score,
         "criticality": criticality,
         "is_honeypot": is_honeypot,
         "recommended_action": action,
         "reason": reason,
-    })
+    }
+    try:
+        from api.services.websocket_service import broadcast_response_recommended
+
+        broadcast_response_recommended(result)
+    except Exception:
+        pass
+    return jsonify(result)
 
 
 @response_bp.route("/counterfactual", methods=["POST"])
@@ -133,8 +140,30 @@ def counterfactual_analysis():
     return jsonify(global_counterfactual_engine.compare_defense_options(incident, flow_history=_flow_history()))
 
 
-@response_bp.route("/deception", methods=["GET"])
+@response_bp.route("/deception", methods=["GET", "POST"])
 def get_deception_decoys():
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        ip = _valid_ip(data.get("ip"))
+        if not ip:
+            return jsonify({"error": "valid ip required"}), 400
+        port = data.get("port")
+        if port is not None:
+            try:
+                port = int(port)
+            except (TypeError, ValueError):
+                return jsonify({"error": "valid port required"}), 400
+            if not 1 <= port <= 65535:
+                return jsonify({"error": "valid port required"}), 400
+        decoy = global_deception_manager.add_decoy(
+            ip=ip,
+            port=port,
+            decoy_type=data.get("type", "DECOY_SERVICE"),
+            name=data.get("name"),
+            action=data.get("action"),
+        )
+        return jsonify({"status": "SUCCESS", "decoy": decoy})
+
     return jsonify({
         "decoys": global_deception_manager.list_decoys(),
         "events": global_deception_manager.deception_events,
@@ -165,7 +194,7 @@ def shadow_rules():
             "rule": global_shadow_evaluator.shadow_rules.get(rule_id),
         })
 
-    return jsonify({"shadow_rules": list(global_shadow_evaluator.shadow_rules.values())})
+    return jsonify({"shadow_rules": global_shadow_evaluator.list_rules()})
 
 
 @response_bp.route("/shadow/promote", methods=["POST"])
@@ -194,7 +223,14 @@ def verify_response():
         except (TypeError, ValueError):
             return jsonify({"error": f"valid {field} required"}), 400
 
-    return jsonify(global_response_verifier.verify_effectiveness(**values))
+    result = global_response_verifier.verify_effectiveness(**values)
+    try:
+        from api.services.websocket_service import broadcast_response_verified
+
+        broadcast_response_verified(result)
+    except Exception:
+        pass
+    return jsonify(result)
 
 
 @response_bp.route("/approvals", methods=["GET"])

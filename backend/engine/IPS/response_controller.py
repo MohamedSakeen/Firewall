@@ -44,7 +44,10 @@ ALLOWLIST_PATH = (
 ACTION_ALIASES = {
     "block": ("block", 3600, "LOW"),
     "temporary_block": ("block", 3600, "LOW"),
+    "rate_limit": ("block", 300, "LOW"),
     "quarantine": ("block", 86400, "HIGH"),
+    "alert": ("advisory", 0, "LOW"),
+    "log": ("advisory", 0, "LOW"),
 }
 
 
@@ -396,6 +399,12 @@ class ResponseController:
             }
             with self._pending_lock:
                 self.pending_actions[action_id] = pending
+            try:
+                from storage.repositories.bans_repo import save_pending_approval
+
+                save_pending_approval(pending)
+            except Exception:
+                logger.debug("could not persist pending approval %s", action_id)
             self._record(
                 action_id=action_id,
                 actor=actor,
@@ -453,12 +462,27 @@ class ResponseController:
 
     def list_pending_actions(self):
         with self._pending_lock:
-            return [dict(item) for item in self.pending_actions.values()]
+            items = {aid: dict(item) for aid, item in self.pending_actions.items()}
+        try:
+            from storage.repositories.bans_repo import list_pending_approvals
+
+            for row in list_pending_approvals():
+                items.setdefault(row["action_id"], row)
+        except Exception:
+            pass
+        return list(items.values())
 
     def get_pending_action(self, action_id):
         with self._pending_lock:
             item = self.pending_actions.get(action_id)
-            return dict(item) if item is not None else None
+            if item is not None:
+                return dict(item)
+        try:
+            from storage.repositories.bans_repo import get_pending_approval
+
+            return get_pending_approval(action_id)
+        except Exception:
+            return None
 
     def approve(self, action_id, actor, reason=None):
         """Enforce a pending action after re-checking the safety envelope."""
@@ -485,22 +509,17 @@ class ResponseController:
 
         with self._pending_lock:
             self.pending_actions.pop(action_id, None)
+        try:
+            from storage.repositories.bans_repo import delete_pending_approval
+
+            delete_pending_approval(action_id)
+        except Exception:
+            pass
         details = {
             "approved_by": actor,
             "approval_reason": approval_note,
             "duration": pending["duration"],
         }
-        self._update(action_id, status="ENFORCED", details=details)
-        self._record(
-            action_id=f"{action_id}-APPROVED",
-            actor=actor,
-            action="approve",
-            ip=pending["ip"],
-            reason=approval_note,
-            mode="approval",
-            status="ENFORCED",
-            details=details,
-        )
         enforced, outcome = self._apply_block(
             action_id,
             pending["ip"],
@@ -508,6 +527,18 @@ class ResponseController:
             pending["reason"],
             "approval",
             pending["risk"],
+        )
+        # Merge approval metadata onto the final outcome so approved_by is never overwritten.
+        self._update(action_id, details=details)
+        self._record(
+            action_id=f"{action_id}-APPROVED",
+            actor=actor,
+            action="approve",
+            ip=pending["ip"],
+            reason=approval_note,
+            mode="approval",
+            status="ENFORCED" if enforced else "FAILED",
+            details={**details, "outcome": outcome},
         )
         return {
             "action_id": action_id,
@@ -523,6 +554,12 @@ class ResponseController:
             return {"status": "NOT_FOUND", "action_id": action_id}
         with self._pending_lock:
             self.pending_actions.pop(action_id, None)
+        try:
+            from storage.repositories.bans_repo import delete_pending_approval
+
+            delete_pending_approval(action_id)
+        except Exception:
+            pass
         rejection_note = " ".join(str(reason or "administrator rejection").split())[:200]
         details = {"rejected_by": actor, "rejection_reason": rejection_note}
         self._update(action_id, status="REJECTED", details=details)
