@@ -5,9 +5,13 @@ const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
 let socket = null;
 
 export function connectSocket() {
-  if (socket && socket.connected) return socket;
+  if (socket) {
+    if (!socket.connected) socket.connect();
+    return socket;
+  }
   socket = io(SOCKET_URL, {
     transports: ['websocket', 'polling'],
+    withCredentials: true,
     autoConnect: true,
   });
   return socket;
