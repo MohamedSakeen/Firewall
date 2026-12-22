@@ -4,7 +4,7 @@ from engine.learning.drift.drift_detector import ConceptDriftDetector
 
 class TestFeedbackAndDrift(unittest.TestCase):
     def test_feedback_manager(self):
-        fm = FeedbackManager()
+        fm = FeedbackManager(persist=False)
         rec = fm.record_feedback("EVT-101", "FALSE_POSITIVE", analyst_id="analyst1", reason="Authorized backup job", feature_vector=[100, 5000])
         self.assertEqual(rec["label"], "FALSE_POSITIVE")
         self.assertEqual(fm.get_staged_dataset_count(), 1)
@@ -13,7 +13,7 @@ class TestFeedbackAndDrift(unittest.TestCase):
         self.assertEqual(len(fps), 1)
 
     def test_invalid_feedback(self):
-        fm = FeedbackManager()
+        fm = FeedbackManager(persist=False)
         with self.assertRaises(ValueError):
             fm.record_feedback("EVT-102", "INVALID_LABEL")
 
