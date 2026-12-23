@@ -45,7 +45,7 @@ class TestAdaptiveResponse(unittest.TestCase):
         self.assertEqual(res["recommendation"], "SAFE")
 
     def test_shadow_rules_lifecycle(self):
-        evaluator = ShadowRuleEvaluator()
+        evaluator = ShadowRuleEvaluator(persist=False)
         evaluator.add_shadow_rule("R-1", target_ip="192.168.1.50")
         pkt = {"src_ip": "192.168.1.50", "dst_ip": "10.0.0.1"}
         matches = evaluator.evaluate_packet(pkt, is_legitimate=False)
@@ -53,7 +53,7 @@ class TestAdaptiveResponse(unittest.TestCase):
         self.assertEqual(evaluator.shadow_rules["R-1"]["matches"], 1)
 
         # Promote
-        promoted = evaluator.promote_to_active("R-1")
+        promoted = evaluator.promote_to_active("R-1", apply_to_policy=False)
         self.assertTrue(promoted)
         self.assertEqual(evaluator.shadow_rules["R-1"]["mode"], "ACTIVE")
 

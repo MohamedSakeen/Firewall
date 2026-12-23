@@ -16,9 +16,13 @@ CSRF_HEADER = "X-CSRFToken"
 
 @pytest.fixture(autouse=True)
 def isolated_log_dir(monkeypatch, tmp_path):
-    """Keep generated logs and optional webhooks out of the repository."""
+    """Keep generated logs, models, rules.json, and webhooks out of the repo."""
     monkeypatch.setenv("FIREWALL_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("FIREWALL_MODELS_DIR", str(tmp_path / "models"))
     monkeypatch.delenv("FIREWALL_ALERT_WEBHOOK_URL", raising=False)
+    from engine.firewall.policy_service import global_firewall_policy
+
+    monkeypatch.setattr(global_firewall_policy, "_rules_json_path", tmp_path / "rules.json")
 
 
 @pytest.fixture
