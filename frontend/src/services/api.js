@@ -66,6 +66,8 @@ export const fetchCurrentUser = async () => {
 };
 
 export const fetchAlerts = () => api.get('/alerts').then(r => r.data);
+export const updateAlertStatus = (alertId, status) =>
+  api.post(`/alerts/${encodeURIComponent(String(alertId))}/status`, { status }).then(r => r.data);
 export const fetchRecentAlerts = () => api.get('/dashboard/alerts/recent').then(r => r.data);
 export const fetchDashboardStats = () => api.get('/dashboard/stats').then(r => r.data);
 export const fetchBlocked = () => api.get('/blocked').then(r => r.data);
@@ -98,7 +100,9 @@ export const fetchBaselines = () => api.get('/learning/baselines').then(r => r.d
 export const fetchDrift = () => api.get('/learning/drift').then(r => r.data);
 export const fetchModels = () => api.get('/learning/models').then(r => r.data);
 export const evaluateTrustGate = (payload) => api.post('/learning/trust-gate', payload).then(r => r.data);
+export const fetchFeedback = () => api.get('/learning/feedback').then(r => r.data);
 export const postFeedback = (feedbackData) => api.post('/learning/feedback', feedbackData).then(r => r.data);
+export const retrainModels = (force = true) => api.post('/learning/retrain', { force }).then(r => r.data);
 
 export const fetchIncidents = () => api.get('/incidents').then(r => r.data);
 export const fetchIncidentGraph = (id) => api.get(`/incidents/${id}/graph`).then(r => r.data);
@@ -133,6 +137,7 @@ export const addShadowRule = (payload) => api.post('/responses/shadow', payload)
 export const promoteShadowRule = (payload) => api.post('/responses/shadow/promote', payload).then(r => r.data);
 export const verifyResponse = (payload) => api.post('/responses/verify', payload).then(r => r.data);
 export const fetchDeception = () => api.get('/responses/deception').then(r => r.data);
+export const addDeceptionDecoy = (payload) => api.post('/responses/deception', payload).then(r => r.data);
 export const fetchResponseCounterfactual = (payload) => api.post('/responses/counterfactual', payload).then(r => r.data);
 
 export const fetchAutonomyStatus = () => api.get('/autonomy/status').then(r => r.data);
