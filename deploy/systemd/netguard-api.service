@@ -4,19 +4,19 @@ After=network.target
 
 [Service]
 Type=simple
-User=netguard
-Group=netguard
-WorkingDirectory=/opt/netguard/backend
-EnvironmentFile=/etc/netguard/netguard.env
+User=valaiaran
+Group=valaiaran
+WorkingDirectory=/opt/valaiaran/backend
+EnvironmentFile=/etc/valaiaran/valaiaran.env
 Environment=FIREWALL_ROLE=api
 Environment=FIREWALL_ENABLE_SNIFFER=0
-ExecStart=/opt/netguard/backend/.venv/bin/python api/api.py
+ExecStart=/opt/valaiaran/backend/.venv/bin/python api/api.py
 Restart=on-failure
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/netguard /opt/netguard/backend/logs
+ReadWritePaths=/var/lib/valaiaran /opt/valaiaran/backend/logs
 CapabilityBoundingSet=
 AmbientCapabilities=
 

@@ -28,7 +28,7 @@ Host ports can be changed with `BACKEND_PORT` / `FRONTEND_PORT`; if you change
 the backend port, rebuild the frontend with matching `VITE_API_BASE_URL` and
 `VITE_SOCKET_URL` build args, and update the CSP in `docker/nginx.conf`.
 `deploy/systemd/` has example units that use
-`/etc/netguard/netguard.env` and a dedicated `netguard` user, with no
+`/etc/valaiaran/valaiaran.env` and a dedicated `valaiaran` user, with no
 credentials included.
 
 This is still not a production security audit. Do not expose these ports beyond

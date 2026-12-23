@@ -4,18 +4,18 @@ After=network.target
 
 [Service]
 Type=simple
-User=netguard
-Group=netguard
-WorkingDirectory=/opt/netguard/backend
-EnvironmentFile=/etc/netguard/netguard.env
+User=valaiaran
+Group=valaiaran
+WorkingDirectory=/opt/valaiaran/backend
+EnvironmentFile=/etc/valaiaran/valaiaran.env
 Environment=FIREWALL_ROLE=worker
-ExecStart=/opt/netguard/backend/.venv/bin/python worker.py
+ExecStart=/opt/valaiaran/backend/.venv/bin/python worker.py
 Restart=on-failure
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/netguard /opt/netguard/backend/logs
+ReadWritePaths=/var/lib/valaiaran /opt/valaiaran/backend/logs
 CapabilityBoundingSet=
 AmbientCapabilities=
 # This unit never enables capture by itself. To opt in, set

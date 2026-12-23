@@ -1,11 +1,12 @@
-"""Local-lab launcher for NetGuard AI.
+"""Local-lab launcher for ValaiAran.
 
 Creates a project-local Python virtual environment, installs the pinned backend
 requirements into it, installs frontend dependencies from the checked-in lockfile,
 then starts the API and Vite dev server. Nothing is installed globally, and the
 sniffer is off by default (no Administrator/root needed for the normal path).
 
-This project has no authentication yet. Keep both servers bound to localhost.
+Authentication (Argon2id + CSRF + RBAC) is enabled by default. Keep both servers
+bound to localhost for lab use.
 """
 
 from __future__ import annotations
@@ -136,7 +137,7 @@ def _handle_sigterm(signum, frame) -> None:
 
 def main() -> int:
     print("=" * 68)
-    print(" NetGuard AI - local lab launcher (no authentication, localhost only)")
+    print(" ValaiAran - local lab launcher (authenticated, localhost only)")
     print("=" * 68)
 
     signal.signal(signal.SIGTERM, _handle_sigterm)
