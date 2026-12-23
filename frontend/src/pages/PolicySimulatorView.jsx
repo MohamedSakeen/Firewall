@@ -49,9 +49,11 @@ export default function PolicySimulatorView() {
   };
 
   const handleCounterfactual = async () => {
-    if (!selectedIncidentId || !attackerIp.trim()) return;
+    if (!selectedIncidentId) return;
     try {
-      const res = await counterfactualAnalysis({ incident_id: selectedIncidentId, attacker_ip: attackerIp.trim() });
+      const payload = { incident_id: selectedIncidentId };
+      if (attackerIp.trim()) payload.attacker_ip = attackerIp.trim();
+      const res = await counterfactualAnalysis(payload);
       setCounterfactualResult(res);
       setError(null);
     } catch {
@@ -142,7 +144,7 @@ export default function PolicySimulatorView() {
           </div>
           <button
             onClick={handleCounterfactual}
-            disabled={!selectedIncidentId || !attackerIp.trim()}
+            disabled={!selectedIncidentId}
             className="w-full py-1.5 text-xs font-medium rounded transition-colors disabled:opacity-50"
             style={{ background: 'var(--bg-elevated)', color: 'var(--text-secondary)', border: '1px solid var(--border-strong)' }}
           >

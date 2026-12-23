@@ -1,16 +1,21 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Clock, Network } from 'lucide-react';
+import { Clock, Network, Sparkles } from 'lucide-react';
 import Pagination from '../components/ui/Pagination';
 import ExportMenu from '../components/ui/ExportMenu';
-import { fetchIncidents, fetchIncidentTimeline } from '../services/api';
-import { connectSocket } from '../services/socket';
+import { fetchIncidents, fetchIncidentPriorities, fetchIncidentTimeline, predictIncidentNextStage } from '../services/api';
+import useSocketEvent from '../hooks/useSocketEvent';
+import { useToast } from '../components/ui/ToastProvider';
 
 const display = (value) => value === null || value === undefined || value === '' ? '—' : value;
 
 export default function IncidentsView() {
   const navigate = useNavigate();
+  const { showToast } = useToast();
   const [incidents, setIncidents] = useState([]);
+  const [priorities, setPriorities] = useState({});
+  const [prediction, setPrediction] = useState(null);
+  const [predicting, setPredicting] = useState(false);
   const [selectedIncident, setSelectedIncident] = useState(null);
   const [timeline, setTimeline] = useState([]);
   const [timelineError, setTimelineError] = useState(null);
@@ -33,11 +38,19 @@ export default function IncidentsView() {
 
   const loadIncidents = useCallback(async () => {
     try {
-      const data = await fetchIncidents();
+      const [data, prioData] = await Promise.all([
+        fetchIncidents(),
+        fetchIncidentPriorities().catch(() => ({ priorities: [] })),
+      ]);
       const list = Array.isArray(data?.incidents) ? data.incidents : [];
+      const prioMap = {};
+      (prioData?.priorities || []).forEach((item) => {
+        if (item?.incident_id) prioMap[item.incident_id] = item.priority;
+      });
+      setPriorities(prioMap);
       setIncidents(list);
       const requestedId = new URLSearchParams(window.location.search).get('incident') || localStorage.getItem('selectedIncidentId');
-      const matching = list.find(inc => inc.incident_id === requestedId);
+      const matching = list.find((inc) => inc.incident_id === requestedId);
       if (matching) {
         setSelectedIncident(matching);
         await loadTimeline(matching.incident_id);
@@ -52,17 +65,35 @@ export default function IncidentsView() {
 
   useEffect(() => {
     const timer = setTimeout(loadIncidents, 0);
-    const socket = connectSocket();
-    const onUpdated = (incident) => {
+    return () => clearTimeout(timer);
+  }, [loadIncidents]);
+
+  useSocketEvent({
+    'incident.updated': (incident) => {
       loadIncidents();
       if (incident?.incident_id) loadTimeline(incident.incident_id);
-    };
-    socket.on('incident.updated', onUpdated);
-    return () => { clearTimeout(timer); socket.off('incident.updated', onUpdated); };
-  }, [loadIncidents, loadTimeline]);
+    },
+  });
+
+  const handlePredict = async (incident) => {
+    if (!incident?.incident_id) return;
+    setPredicting(true);
+    try {
+      const res = await predictIncidentNextStage(incident.incident_id, {
+        current_stage: incident.current_stage || 'RECONNAISSANCE',
+      });
+      setPrediction(res);
+    } catch {
+      setPrediction(null);
+      showToast('Prediction unavailable for this incident', 'warning');
+    } finally {
+      setPredicting(false);
+    }
+  };
 
   const selectIncident = (inc) => {
     setSelectedIncident(inc);
+    setPrediction(null);
     localStorage.setItem('selectedIncidentId', inc.incident_id);
     loadTimeline(inc.incident_id);
   };
@@ -123,11 +154,18 @@ export default function IncidentsView() {
                   border: `1px solid ${selectedIncident?.incident_id === inc.incident_id ? 'var(--color-primary)' : 'var(--border-subtle)'}`,
                 }}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-mono font-medium" style={{ color: 'var(--color-primary)' }}>{display(inc.incident_id)}</span>
-                  <span className="inline-block text-[10px] font-medium px-1.5 py-0.5 rounded-[2px]" style={{ background: 'rgba(239,68,68,0.12)', color: 'var(--color-threat)' }}>
-                    Score {display(inc.threat_score)}
-                  </span>
+                  <div className="flex items-center gap-1">
+                    {priorities[inc.incident_id]?.priority_label && (
+                      <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-[2px]" style={{ background: 'rgba(245,158,11,0.12)', color: 'var(--color-warning)' }}>
+                        {priorities[inc.incident_id].priority_label}
+                      </span>
+                    )}
+                    <span className="inline-block text-[10px] font-medium px-1.5 py-0.5 rounded-[2px]" style={{ background: 'rgba(239,68,68,0.12)', color: 'var(--color-threat)' }}>
+                      Score {display(inc.threat_score)}
+                    </span>
+                  </div>
                 </div>
                 <div className="text-xs mt-1.5" style={{ color: 'var(--text-secondary)' }}>
                   Attacker: <span className="font-mono" style={{ color: 'var(--text-primary)' }}>{display(inc.attacker_ip)}</span>
@@ -162,6 +200,15 @@ export default function IncidentsView() {
                     {display(selectedIncident.status)}
                   </span>
                   <button
+                    type="button"
+                    onClick={() => handlePredict(selectedIncident)}
+                    disabled={predicting}
+                    className="flex items-center gap-1 text-[11px] px-2 py-1 rounded transition-colors disabled:opacity-50"
+                    style={{ background: 'var(--bg-elevated)', color: 'var(--color-warning)', border: '1px solid var(--border-subtle)' }}
+                  >
+                    <Sparkles size={12} /> {predicting ? 'Predicting…' : 'Predict Next'}
+                  </button>
+                  <button
                     onClick={() => navigate(`/attack-graph?incident=${encodeURIComponent(selectedIncident.incident_id)}`)}
                     className="flex items-center gap-1 text-[11px] px-2 py-1 rounded transition-colors"
                     style={{ background: 'var(--bg-elevated)', color: 'var(--color-primary)', border: '1px solid var(--border-subtle)' }}
@@ -170,6 +217,24 @@ export default function IncidentsView() {
                   </button>
                 </div>
               </div>
+
+              {prediction?.prediction && (
+                <div className="mb-4 rounded p-2.5 text-xs space-y-1.5" style={{ background: 'var(--bg-inset)', border: '1px solid rgba(245,158,11,0.2)' }}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-medium uppercase tracking-wider" style={{ color: 'var(--color-warning)' }}>Shadow Advisory Prediction</span>
+                    <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      Top: {display(prediction.prediction.top_prediction)}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {(prediction.prediction.predictions || []).map((p, idx) => (
+                      <span key={idx} className="font-mono text-[11px] px-2 py-0.5 rounded-[2px]" style={{ background: 'var(--bg-panel)', border: '1px solid var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                        {p.next_stage}: {typeof p.probability === 'number' ? `${Math.round(p.probability * 100)}%` : '—'}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="text-xs font-medium uppercase tracking-wider mb-3 flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
                 <Clock size={12} /> Forensic Timeline

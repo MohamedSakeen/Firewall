@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { fetchBaselines, fetchDrift, evaluateTrustGate, fetchOpsHealth } from '../services/api';
-import { connectSocket } from '../services/socket';
+import useSocketEvent from '../hooks/useSocketEvent';
 
 const critStyle = (crit) => {
   switch (String(crit ?? '').toUpperCase()) {
@@ -56,16 +56,14 @@ export default function BehaviorDashboard() {
 
   useEffect(() => {
     const timer = setTimeout(loadData, 0);
-    const socket = connectSocket();
-    const onUpdate = () => { loadData(); };
-    socket.on('baseline.updated', onUpdate);
-    socket.on('drift.detected', onUpdate);
-    return () => {
-      clearTimeout(timer);
-      socket.off('baseline.updated', onUpdate);
-      socket.off('drift.detected', onUpdate);
-    };
+    return () => clearTimeout(timer);
   }, [loadData]);
+
+  useSocketEvent({
+    'baseline.updated': loadData,
+    'drift.detected': loadData,
+    'learning.rejected': loadData,
+  });
 
   const testTrustGate = async () => {
     if (trustGateSample.anomaly_score === '' || trustGateSample.threat_score === '' || trustGateSample.behavior_stability === '') return;
@@ -216,8 +214,9 @@ export default function BehaviorDashboard() {
                 border: `1px solid ${trustGateResult.is_trusted ? 'rgba(34,197,94,0.2)' : 'rgba(239,68,68,0.2)'}`,
                 color: trustGateResult.is_trusted ? '#4ade80' : '#f87171',
               }}>
-                <div className="font-medium">Gate: {trustGateResult.gate_action ?? '—'}</div>
+                <div className="font-medium">Gate: {trustGateResult.gate_action ?? '—'} ({trustGateResult.trust_level ?? '—'})</div>
                 <div>Eligible: {trustGateResult.is_trusted ? 'YES' : 'NO'}</div>
+                {trustGateResult.reason && <div className="mt-1 opacity-90">{trustGateResult.reason}</div>}
               </div>
             )}
           </div>

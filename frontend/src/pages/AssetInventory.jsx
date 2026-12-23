@@ -3,6 +3,7 @@ import { Plus, X, Search } from 'lucide-react';
 import { fetchAssets, registerAsset } from '../services/api';
 import Pagination from '../components/ui/Pagination';
 import ExportMenu from '../components/ui/ExportMenu';
+import AssetRelationshipsPanel from '../components/assets/AssetRelationshipsPanel';
 
 const critStyle = (crit) => {
   switch (crit?.toUpperCase()) {
@@ -24,6 +25,7 @@ const emptyAsset = { ip: '', hostname: '', role: '', criticality: '', segment: '
 
 export default function AssetInventory() {
   const [assets, setAssets] = useState([]);
+  const [tab, setTab] = useState('inventory');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [showAddModal, setShowAddModal] = useState(false);
@@ -98,7 +100,25 @@ export default function AssetInventory() {
           <h1 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-heading)]">Assets</h1>
           <p className="text-[11px] text-[var(--text-muted)] mt-0.5">Host criticality, segmentation, and observed posture</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex rounded p-0.5" style={{ background: 'var(--bg-panel)', border: '1px solid var(--border-subtle)' }}>
+            {[['inventory', 'Inventory'], ['relationships', 'Relationships']].map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTab(key)}
+                className="px-2.5 py-1 text-[11px] font-medium rounded-[2px]"
+                style={{
+                  background: tab === key ? 'var(--accent-muted)' : 'transparent',
+                  color: tab === key ? 'var(--accent)' : 'var(--text-muted)',
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {tab === 'inventory' && (
+          <>
           <div className="relative">
             <Search className="absolute left-2 top-1/2 -translate-y-1/2" size={13} style={{ color: 'var(--text-muted)' }} />
             <input
@@ -136,8 +156,15 @@ export default function AssetInventory() {
           >
             <Plus size={14} /> Register
           </button>
+          </>
+          )}
         </div>
       </div>
+
+      {tab === 'relationships' ? (
+        <AssetRelationshipsPanel />
+      ) : (
+      <>
 
       {error && (
         <div className="rounded px-3 py-2 text-xs" style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)', color: 'var(--color-threat)' }}>
@@ -193,6 +220,8 @@ export default function AssetInventory() {
           onPageChange={setCurrentPage}
         />
       </div>
+      </>
+      )}
 
       {showAddModal && (
         <div className="fixed inset-0 flex items-center justify-center z-50 p-4" style={{ background: 'rgba(0,0,0,0.6)' }}>
