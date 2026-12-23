@@ -1,43 +1,40 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { Search, ChevronRight, ShieldBan, CheckCircle } from 'lucide-react';
-import { fetchAlerts, fetchDetectionInfo, blockIp } from '../services/api';
-import { connectSocket } from '../services/socket';
+import { useState, useEffect, useCallback } from 'react';
+import { useSelector } from 'react-redux';
+import { Search } from 'lucide-react';
+import { fetchAlerts, fetchDetectionInfo, blockIp, updateAlertStatus, postFeedback } from '../services/api';
+import { selectIsViewer } from '../store/slices/authSlice';
+import useSocketEvent from '../hooks/useSocketEvent';
 import Pagination from '../components/ui/Pagination';
 import ExportMenu from '../components/ui/ExportMenu';
-
-const severityStyle = (sev) => {
-  switch (sev?.toUpperCase()) {
-    case 'CRITICAL': return { background: 'rgba(239,68,68,0.15)', color: 'var(--color-threat)' };
-    case 'HIGH': return { background: 'rgba(245,158,11,0.15)', color: 'var(--color-warning)' };
-    case 'MEDIUM': return { background: 'rgba(245,158,11,0.10)', color: 'var(--color-warning)' };
-    case 'LOW': return { background: 'rgba(59,130,246,0.15)', color: 'var(--color-primary)' };
-    default: return { background: 'rgba(107,114,128,0.15)', color: 'var(--text-secondary)' };
-  }
-};
+import StatusBadge from '../components/ui/StatusBadge';
+import EmptyState from '../components/ui/EmptyState';
+import AlertDetailDrawer from '../components/alerts/AlertDetailDrawer';
+import SuppressedTable from '../components/alerts/SuppressedTable';
+import { useToast } from '../components/ui/ToastProvider';
 
 export default function IDSAlerts() {
+  const isViewer = useSelector(selectIsViewer);
+  const { showToast } = useToast();
+  const [tab, setTab] = useState('alerts');
+  const [statusFilter, setStatusFilter] = useState('ALL');
   const [alerts, setAlerts] = useState([]);
   const [selectedAlert, setSelectedAlert] = useState(null);
-  const [blockReason, setBlockReason] = useState('');
-  const [blockDuration, setBlockDuration] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [search, setSearch] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
-  const pageSize = 50;
-  const [blockingStatus, setBlockingStatus] = useState(false);
-  const [notification, setNotification] = useState(null);
   const [detectionInfo, setDetectionInfo] = useState(null);
-  const notificationTimerRef = useRef(null);
+  const [suppressed, setSuppressed] = useState([]);
+  const pageSize = 50;
 
-  useEffect(() => () => clearTimeout(notificationTimerRef.current), []);
-
-  useEffect(() => {
-    let active = true;
-    fetchDetectionInfo()
-      .then((data) => { if (active) setDetectionInfo(data?.rule_pack ?? null); })
-      .catch(() => { if (active) setDetectionInfo(null); });
-    return () => { active = false; };
+  const loadDetection = useCallback(async () => {
+    try {
+      const data = await fetchDetectionInfo();
+      setDetectionInfo(data?.rule_pack ?? null);
+      setSuppressed(Array.isArray(data?.suppressed) ? data.suppressed : []);
+    } catch {
+      setDetectionInfo(null);
+    }
   }, []);
 
   const loadAlerts = useCallback(async () => {
@@ -53,242 +50,205 @@ export default function IDSAlerts() {
   }, []);
 
   useEffect(() => {
-    const initialTimer = setTimeout(loadAlerts, 0);
+    const t1 = setTimeout(loadAlerts, 0);
+    const t2 = setTimeout(loadDetection, 0);
     const interval = setInterval(loadAlerts, 15000);
-    const socket = connectSocket();
-    const onAlert = (newAlert) => setAlerts(prev => [newAlert, ...prev]);
-    socket.on('alert', onAlert);
     return () => {
-      clearTimeout(initialTimer);
+      clearTimeout(t1);
+      clearTimeout(t2);
       clearInterval(interval);
-      socket.off('alert', onAlert);
     };
-  }, [loadAlerts]);
+  }, [loadAlerts, loadDetection]);
 
-  const handleSelectAlert = (alert) => {
-    setSelectedAlert(alert);
-    setBlockReason('');
-    setBlockDuration('');
-    setNotification(null);
-  };
+  useSocketEvent({
+    alert: (newAlert) => setAlerts((prev) => [newAlert, ...prev]),
+  });
 
-  const handleBlockIp = async () => {
-    if (!selectedAlert?.src_ip || !blockReason.trim() || !blockDuration.trim()) return;
-    setBlockingStatus(true);
+  const handleStatusChange = async (alertId, status) => {
     try {
-      await blockIp({ ip: selectedAlert.src_ip, reason: blockReason.trim(), duration: Number(blockDuration) });
-      setNotification({ type: 'success', message: `Block applied to ${selectedAlert.src_ip}` });
+      await updateAlertStatus(alertId, status);
+      setAlerts((prev) => prev.map((a) => (a.alert_id === alertId ? { ...a, status } : a)));
+      setSelectedAlert((prev) => (prev?.alert_id === alertId ? { ...prev, status } : prev));
+      showToast(`Alert ${alertId} marked ${status}`, 'success');
     } catch {
-      setNotification({ type: 'error', message: 'Failed to apply block' });
-    } finally {
-      setBlockingStatus(false);
-      clearTimeout(notificationTimerRef.current);
-      notificationTimerRef.current = setTimeout(() => setNotification(null), 4000);
+      showToast('Unable to update alert status', 'error');
     }
   };
 
-  const handleSearchChange = (val) => {
-    setSearch(val);
-    setCurrentPage(1);
+  const handleFeedback = async (eventId, label) => {
+    try {
+      await postFeedback({ event_id: eventId, label, reason: 'Analyst triage feedback' });
+      showToast(`Recorded ${label.replace('_', ' ')} feedback for ML`, 'success');
+    } catch {
+      showToast('Unable to record ML feedback', 'error');
+    }
   };
 
-  const filteredAlerts = [...alerts].sort((a, b) =>
-    String(b.timestamp || b.event_time || '').localeCompare(String(a.timestamp || a.event_time || ''))
-  ).filter(a =>
-    a.src_ip?.includes(search) ||
-    a.attack?.toLowerCase().includes(search.toLowerCase()) ||
-    a.severity?.toLowerCase().includes(search.toLowerCase())
-  );
+  const handleBlockIp = async (payload) => {
+    try {
+      await blockIp(payload);
+      showToast(`Block applied to ${payload.ip}`, 'success');
+    } catch {
+      showToast('Failed to apply block', 'error');
+    }
+  };
+
+  const q = search.trim().toLowerCase();
+  const filteredAlerts = [...alerts]
+    .sort((a, b) => String(b.timestamp || b.event_time || '').localeCompare(String(a.timestamp || a.event_time || '')))
+    .filter((a) => statusFilter === 'ALL' || String(a.status || 'OPEN').toUpperCase() === statusFilter)
+    .filter((a) =>
+      !q
+      || a.src_ip?.includes(q)
+      || a.attack?.toLowerCase().includes(q)
+      || a.severity?.toLowerCase().includes(q)
+      || a.rule_id?.toLowerCase().includes(q)
+    );
 
   const startIndex = (currentPage - 1) * pageSize;
   const pagedAlerts = filteredAlerts.slice(startIndex, startIndex + pageSize);
-  const inputStyle = {
-    background: 'var(--bg-inset)', border: '1px solid var(--border-strong)', color: 'var(--text-primary)',
-    borderRadius: 'var(--radius)', fontSize: '12px', padding: '5px 8px', outline: 'none', width: '100%',
-  };
 
   return (
     <div className="flex flex-col h-full space-y-3">
-      {notification && (
-        <div
-          className="flex items-center gap-2 px-3 py-2 rounded text-xs font-medium"
-          style={{
-            background: notification.type === 'success' ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)',
-            border: `1px solid ${notification.type === 'success' ? 'var(--color-success)' : 'var(--color-threat)'}`,
-            color: notification.type === 'success' ? 'var(--color-success)' : 'var(--color-threat)',
-          }}
-        >
-          <CheckCircle size={14} />
-          {notification.message}
-        </div>
-      )}
       {error && (
         <div className="rounded px-3 py-2 text-xs" style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)', color: 'var(--color-threat)' }}>
           {error}
         </div>
       )}
 
-      <div className="flex justify-between items-center">
+      <div className="flex flex-wrap justify-between items-center gap-3">
         <div>
           <h1 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-heading)]">IDS Alerts</h1>
-          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">Signature and heuristic anomaly detection events</p>
           {detectionInfo && (
             <div className="text-[10px] font-mono mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Rule pack {detectionInfo.pack_version ?? 'unknown'} · schema {detectionInfo.schema_version ?? 'unknown'} · {detectionInfo.rule_count ?? '—'} rules · {detectionInfo.supported_rule_types?.length ?? '—'} supported rule types
+              Pack v{detectionInfo.pack_version ?? '—'} · {detectionInfo.rule_count ?? '—'} rules · {detectionInfo.supported_rule_types?.length ?? '—'} rule types active
             </div>
           )}
         </div>
-        <div className="flex items-center gap-3">
-          <div className="relative">
-            <Search className="absolute left-2 top-1/2 -translate-y-1/2" size={14} style={{ color: 'var(--text-muted)' }} />
-            <input
-              type="text"
-              value={search}
-              onChange={e => handleSearchChange(e.target.value)}
-              placeholder="Search alerts..."
-              className="text-xs rounded pl-7 pr-2 py-1 outline-none font-mono"
-              style={{ background: 'var(--bg-inset)', border: '1px solid var(--border-strong)', color: 'var(--text-primary)', width: 200 }}
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex rounded p-0.5" style={{ background: 'var(--bg-panel)', border: '1px solid var(--border-subtle)' }}>
+            {[['alerts', `Alerts (${alerts.length})`], ['suppressed', `Suppressed (${suppressed.length})`]].map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => { setTab(key); if (key === 'suppressed') loadDetection(); }}
+                className="px-2.5 py-1 text-[11px] font-mono rounded-[2px] transition-colors"
+                style={{
+                  background: tab === key ? 'var(--accent-muted)' : 'transparent',
+                  color: tab === key ? 'var(--accent)' : 'var(--text-muted)',
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {tab === 'alerts' && (
+            <>
+              <select
+                value={statusFilter}
+                onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }}
+                className="text-xs rounded px-2 py-1 outline-none font-mono"
+                style={{ background: 'var(--bg-inset)', border: '1px solid var(--border-strong)', color: 'var(--text-primary)' }}
+              >
+                {['ALL', 'OPEN', 'ACKNOWLEDGED', 'RESOLVED'].map((st) => <option key={st} value={st}>{st}</option>)}
+              </select>
+              <div className="relative">
+                <Search className="absolute left-2 top-1/2 -translate-y-1/2" size={14} style={{ color: 'var(--text-muted)' }} />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }}
+                  placeholder="Search IP, rule, type..."
+                  className="text-xs rounded pl-7 pr-2 py-1 outline-none font-mono"
+                  style={{ background: 'var(--bg-inset)', border: '1px solid var(--border-strong)', color: 'var(--text-primary)', width: 190 }}
+                />
+              </div>
+              <ExportMenu
+                filename="valaiaran-ids-alerts"
+                data={filteredAlerts}
+                currentPageData={pagedAlerts}
+                columns={[
+                  { key: 'alert_id', label: 'Alert ID' },
+                  { key: 'timestamp', label: 'Timestamp' },
+                  { key: 'src_ip', label: 'Source IP' },
+                  { key: 'attack', label: 'Signature' },
+                  { key: 'severity', label: 'Severity' },
+                  { key: 'status', label: 'Status' },
+                  { key: 'score', label: 'Score' },
+                ]}
+              />
+            </>
+          )}
+        </div>
+      </div>
+
+      {tab === 'suppressed' ? (
+        <SuppressedTable items={suppressed} />
+      ) : (
+        <div className="flex flex-1 gap-3 overflow-hidden">
+          <div className="flex-1 rounded overflow-hidden flex flex-col" style={{ background: 'var(--bg-panel)', border: '1px solid var(--border-subtle)' }}>
+            <div className="overflow-auto flex-1">
+              <table className="w-full text-left">
+                <thead>
+                  <tr className="sticky top-0" style={{ background: 'var(--bg-inset)', borderBottom: '1px solid var(--border-subtle)', zIndex: 1 }}>
+                    {['Time', 'Severity', 'Source IP', 'Signature', 'Score', 'Status', 'Action'].map((h) => (
+                      <th key={h} className="px-3 py-2 text-[10px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {loading && (
+                    <tr><td className="px-3 py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }} colSpan={7}>Loading alerts...</td></tr>
+                  )}
+                  {!loading && filteredAlerts.length === 0 && (
+                    <tr><td colSpan={7}><EmptyState title="No alerts match filter" /></td></tr>
+                  )}
+                  {pagedAlerts.map((alert) => {
+                    const isSelected = selectedAlert?.alert_id && selectedAlert.alert_id === alert.alert_id;
+                    return (
+                      <tr
+                        key={alert.alert_id || `${alert.timestamp || ''}-${alert.attack || ''}`}
+                        onClick={() => setSelectedAlert(alert)}
+                        className="cursor-pointer transition-colors"
+                        style={{
+                          borderBottom: '1px solid var(--border-subtle)',
+                          background: isSelected ? 'var(--accent-muted)' : 'transparent',
+                          borderLeft: isSelected ? '2px solid var(--color-primary)' : '2px solid transparent',
+                        }}
+                        onMouseEnter={(e) => { if (!isSelected) e.currentTarget.style.background = 'var(--bg-elevated)'; }}
+                        onMouseLeave={(e) => { if (!isSelected) e.currentTarget.style.background = 'transparent'; }}
+                      >
+                        <td className="px-3 py-2 font-mono text-xs" style={{ color: 'var(--text-muted)' }}>{alert.timestamp ?? '—'}</td>
+                        <td className="px-3 py-2"><StatusBadge value={alert.severity} /></td>
+                        <td className="px-3 py-2 font-mono text-xs font-medium" style={{ color: 'var(--color-threat)' }}>{alert.src_ip ?? '—'}</td>
+                        <td className="px-3 py-2 text-xs" style={{ color: 'var(--text-primary)' }}>{alert.attack ?? '—'}</td>
+                        <td className="px-3 py-2 font-mono text-xs" style={{ color: 'var(--color-warning)' }}>{alert.score ?? '—'}</td>
+                        <td className="px-3 py-2"><StatusBadge value={alert.status || 'OPEN'} /></td>
+                        <td className="px-3 py-2"><StatusBadge value={alert.action} /></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <Pagination totalItems={filteredAlerts.length} currentPage={currentPage} pageSize={pageSize} onPageChange={setCurrentPage} />
+          </div>
+
+          {selectedAlert && (
+            <AlertDetailDrawer
+              key={selectedAlert.alert_id || selectedAlert.timestamp}
+              alert={selectedAlert}
+              isViewer={isViewer}
+              onClose={() => setSelectedAlert(null)}
+              onStatusChange={handleStatusChange}
+              onFeedback={handleFeedback}
+              onBlock={handleBlockIp}
             />
-          </div>
-
-          <ExportMenu
-            filename="valaiaran-ids-alerts"
-            data={filteredAlerts}
-            currentPageData={pagedAlerts}
-            columns={[
-              { key: 'alert_id', label: 'Alert ID' },
-              { key: 'timestamp', label: 'Timestamp' },
-              { key: 'src_ip', label: 'Source IP' },
-              { key: 'attack', label: 'Signature' },
-              { key: 'severity', label: 'Severity' },
-              { key: 'score', label: 'Score' },
-              { key: 'action', label: 'Action' },
-            ]}
-          />
+          )}
         </div>
-      </div>
-
-      <div className="flex flex-1 gap-3 overflow-hidden">
-        <div className="flex-1 rounded overflow-hidden flex flex-col" style={{ background: 'var(--bg-panel)', border: '1px solid var(--border-subtle)' }}>
-          <div className="overflow-auto flex-1">
-            <table className="w-full text-left">
-              <thead>
-                <tr className="sticky top-0" style={{ background: 'var(--bg-inset)', borderBottom: '1px solid var(--border-subtle)', zIndex: 1 }}>
-                  {['Time', 'Alert ID', 'Severity', 'Source IP', 'Signature', 'Score', 'Action'].map(h => (
-                    <th key={h} className="px-3 py-2 text-[10px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {loading && (
-                  <tr><td className="px-3 py-6 text-center text-sm" style={{ color: 'var(--text-muted)' }} colSpan={7}>Loading alerts...</td></tr>
-                )}
-                {!loading && filteredAlerts.length === 0 && (
-                  <tr><td className="px-3 py-6 text-center text-sm" style={{ color: 'var(--text-muted)' }} colSpan={7}>No alerts matching filter</td></tr>
-                )}
-                {pagedAlerts.map((alert) => {
-                  const isSelected = selectedAlert?.alert_id && selectedAlert.alert_id === alert.alert_id;
-                  return (
-                    <tr
-                      key={alert.alert_id || `${alert.timestamp || ''}-${alert.attack || ''}`}
-                      onClick={() => handleSelectAlert(alert)}
-                      className="cursor-pointer transition-colors"
-                      style={{
-                        borderBottom: '1px solid var(--border-subtle)',
-                        background: isSelected ? 'var(--accent-muted)' : 'transparent',
-                        borderLeft: isSelected ? '2px solid var(--color-primary)' : '2px solid transparent',
-                      }}
-                      onMouseEnter={(e) => { if (!isSelected) e.currentTarget.style.background = 'var(--bg-elevated)'; }}
-                      onMouseLeave={(e) => { if (!isSelected) e.currentTarget.style.background = 'transparent'; }}
-                    >
-                      <td className="px-3 py-2 font-mono text-xs" style={{ color: 'var(--text-muted)' }}>{alert.timestamp ?? '—'}</td>
-                      <td className="px-3 py-2 font-mono text-xs" style={{ color: 'var(--color-primary)' }}>{alert.alert_id ?? '—'}</td>
-                      <td className="px-3 py-2">
-                        <span className="inline-block text-[10px] font-medium px-1.5 py-0.5 rounded-[2px]" style={severityStyle(alert.severity)}>{alert.severity ? String(alert.severity).toUpperCase() : '—'}</span>
-                      </td>
-                      <td className="px-3 py-2 font-mono text-xs font-medium" style={{ color: 'var(--color-threat)' }}>{alert.src_ip ?? '—'}</td>
-                      <td className="px-3 py-2 text-sm" style={{ color: 'var(--text-primary)' }}>{alert.attack ?? '—'}</td>
-                      <td className="px-3 py-2 font-mono text-xs font-medium" style={{ color: 'var(--color-warning)' }}>{alert.score ?? '—'}</td>
-                      <td className="px-3 py-2 text-xs font-mono" style={{ color: 'var(--text-secondary)' }}>{alert.action ?? '—'}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          <Pagination
-            totalItems={filteredAlerts.length}
-            currentPage={currentPage}
-            pageSize={pageSize}
-            onPageChange={setCurrentPage}
-          />
-        </div>
-
-        {selectedAlert && (
-          <div
-            className="shrink-0 overflow-y-auto flex flex-col rounded"
-            style={{ width: 340, background: 'var(--bg-panel)', border: '1px solid var(--border-subtle)' }}
-          >
-            <div className="px-3 py-2 flex justify-between items-center sticky top-0" style={{ background: 'var(--bg-inset)', borderBottom: '1px solid var(--border-subtle)' }}>
-              <span className="text-xs font-semibold" style={{ color: 'var(--text-heading)' }}>Alert Details</span>
-              <button onClick={() => setSelectedAlert(null)} className="p-0.5" style={{ color: 'var(--text-muted)' }}><ChevronRight size={16} /></button>
-            </div>
-            <div className="p-3 space-y-4 text-xs">
-              <div>
-                <div className="flex justify-between items-end mb-1">
-                  <span className="text-[10px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>Matched Signature</span>
-                  <span className="inline-block text-[10px] font-medium px-1.5 py-0.5 rounded-[2px]" style={severityStyle(selectedAlert.severity)}>{selectedAlert.severity ? String(selectedAlert.severity).toUpperCase() : '—'}</span>
-                </div>
-                <div className="rounded p-2 text-sm font-medium" style={{ background: 'var(--bg-inset)', border: '1px solid var(--border-subtle)', color: 'var(--text-heading)' }}>{selectedAlert.attack ?? '—'}</div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <span className="text-[10px] font-medium uppercase tracking-wider block mb-0.5" style={{ color: 'var(--text-muted)' }}>Alert ID</span>
-                  <div className="font-mono text-sm" style={{ color: 'var(--text-secondary)' }}>{selectedAlert.alert_id ?? '—'}</div>
-                </div>
-                <div>
-                  <span className="text-[10px] font-medium uppercase tracking-wider block mb-0.5" style={{ color: 'var(--text-muted)' }}>Source IP</span>
-                  <div className="font-mono text-sm font-medium" style={{ color: 'var(--color-threat)' }}>{selectedAlert.src_ip ?? '—'}</div>
-                </div>
-                <div>
-                  <span className="text-[10px] font-medium uppercase tracking-wider block mb-0.5" style={{ color: 'var(--text-muted)' }}>Threat Score</span>
-                  <div className="font-mono text-sm font-medium" style={{ color: 'var(--color-warning)' }}>{selectedAlert.score ?? '—'}</div>
-                </div>
-                <div>
-                  <span className="text-[10px] font-medium uppercase tracking-wider block mb-0.5" style={{ color: 'var(--text-muted)' }}>Recorded Action</span>
-                  <div className="font-mono text-sm" style={{ color: 'var(--text-secondary)' }}>{selectedAlert.action ?? '—'}</div>
-                </div>
-                <div className="col-span-2">
-                  <span className="text-[10px] font-medium uppercase tracking-wider block mb-0.5" style={{ color: 'var(--text-muted)' }}>Timestamp</span>
-                  <div className="font-mono text-sm" style={{ color: 'var(--text-secondary)' }}>{selectedAlert.timestamp ?? '—'}</div>
-                </div>
-              </div>
-
-              <div className="space-y-2" style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }}>
-                <div>
-                  <label className="text-[10px] font-medium uppercase tracking-wider block mb-0.5" style={{ color: 'var(--text-muted)' }}>Block Reason</label>
-                  <input type="text" value={blockReason} onChange={e => setBlockReason(e.target.value)} placeholder="Enter reason" style={inputStyle} />
-                </div>
-                <div>
-                  <label className="text-[10px] font-medium uppercase tracking-wider block mb-0.5" style={{ color: 'var(--text-muted)' }}>Duration (seconds)</label>
-                  <input type="number" min="1" max="604800" value={blockDuration} onChange={e => setBlockDuration(e.target.value)} placeholder="Enter duration" style={inputStyle} />
-                </div>
-                <button
-                  onClick={handleBlockIp}
-                  disabled={blockingStatus || !blockReason.trim() || !blockDuration.trim() || !selectedAlert.src_ip}
-                  className="w-full py-2 rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
-                  style={{ background: 'var(--danger)', color: '#fff' }}
-                >
-                  <ShieldBan size={14} />
-                  {blockingStatus ? 'Applying Block...' : 'Quarantine Source IP'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+      )}
     </div>
   );
 }
