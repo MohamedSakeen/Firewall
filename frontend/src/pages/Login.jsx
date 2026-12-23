@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Shield } from 'lucide-react';
+import { Eye, EyeOff, Shield } from 'lucide-react';
 import { fetchCsrfToken } from '../services/api';
 import { clearAuthError, loginUser, selectAuthError, selectAuthStatus } from '../store/slices/authSlice';
 
@@ -13,6 +13,7 @@ export default function Login() {
   const status = useSelector(selectAuthStatus);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState(null);
 
@@ -32,7 +33,10 @@ export default function Login() {
     try {
       await fetchCsrfToken();
       const result = await dispatch(loginUser({ username: username.trim(), password }));
-      if (loginUser.rejected.match(result)) setPassword('');
+      if (loginUser.rejected.match(result)) {
+        setPassword('');
+        setShowPassword(false);
+      }
     } catch {
       setLocalError('Unable to start a secure session. Please try again.');
     } finally {
@@ -85,16 +89,29 @@ export default function Login() {
           </div>
           <div>
             <label htmlFor="password" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-muted)' }}>Password</label>
-            <input
-              id="password"
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              required
-              value={password}
-              onChange={(e) => { setPassword(e.target.value); setLocalError(null); dispatch(clearAuthError()); }}
-              style={inputStyle}
-            />
+            <div className="relative">
+              <input
+                id="password"
+                name="password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
+                required
+                value={password}
+                onChange={(e) => { setPassword(e.target.value); setLocalError(null); dispatch(clearAuthError()); }}
+                style={{ ...inputStyle, paddingRight: '34px' }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-pressed={showPassword}
+                title={showPassword ? 'Hide password' : 'Show password'}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded transition-colors hover:opacity-100 opacity-70"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
           </div>
           <button
             type="submit"

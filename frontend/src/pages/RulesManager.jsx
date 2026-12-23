@@ -2,8 +2,10 @@ import { useState, useEffect, useRef } from 'react';
 import { Upload, Save } from 'lucide-react';
 import { fetchRules, saveRule } from '../services/api';
 import ExportMenu from '../components/ui/ExportMenu';
+import { useToast } from '../components/ui/ToastProvider';
 
 export default function RulesManager() {
+  const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState('ids');
   const [files, setFiles] = useState({});
   const [loading, setLoading] = useState(true);
@@ -37,13 +39,20 @@ export default function RulesManager() {
 
   const handleSave = async () => {
     if (!activeFile) return;
+    let parsed;
     try {
-      const parsed = JSON.parse(editorRef.current?.value || '');
-      await saveRule(activeTab, activeFile, parsed);
-      setError(null);
-      alert('Saved configuration successfully');
+      parsed = JSON.parse(editorRef.current?.value || '');
     } catch (e) {
-      alert('Invalid JSON: ' + e.message);
+      showToast(`Invalid JSON: ${e.message}`, 'error');
+      return;
+    }
+    try {
+      const res = await saveRule(activeTab, activeFile, parsed);
+      setError(null);
+      const checksumNote = res?.sha256 ? ' (manifest checksum synced & reloaded)' : ' (hot-reloaded)';
+      showToast(`Saved ${activeFile}${checksumNote}`, 'success');
+    } catch (err) {
+      showToast(err?.response?.data?.error || 'Failed to save rule configuration', 'error');
     }
   };
 
@@ -59,8 +68,9 @@ export default function RulesManager() {
       try {
         const content = event.target?.result;
         if (editorRef.current && content) editorRef.current.value = content;
+        showToast(`Loaded ${file.name} into editor`, 'info');
       } catch {
-        alert('Failed to read imported file');
+        showToast('Failed to read imported file', 'error');
       }
     };
     reader.readAsText(file);

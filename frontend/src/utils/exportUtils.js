@@ -26,8 +26,7 @@ function escapeCsvValue(val) {
  */
 export function exportToCsv(filename, records, columns = null) {
   if (!records || records.length === 0) {
-    alert('No records to export');
-    return;
+    return false;
   }
 
   // Determine headers
@@ -60,8 +59,7 @@ export function exportToCsv(filename, records, columns = null) {
  */
 export function exportToJson(filename, data) {
   if (!data || (Array.isArray(data) && data.length === 0)) {
-    alert('No data to export');
-    return;
+    return false;
   }
 
   const jsonStr = JSON.stringify(data, null, 2);
