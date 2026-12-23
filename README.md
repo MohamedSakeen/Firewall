@@ -113,25 +113,27 @@ Firewall/
 │   │   └── services/               # WebSocket broadcasts and JSON log service
 │   ├── auth/                       # Users, sessions, CSRF, audit logs
 │   ├── ops/                        # Redacting logs, metrics, health, alerts, retention
-│   ├── storage/                    # Versioned SQLite event store
-│   ├── data/                       # Runtime SQLite database (git-ignored)
+│   ├── storage/                    # Versioned SQLite event store & state repositories
+│   ├── data/                       # Runtime SQLite database & persisted ML models (git-ignored)
 │   ├── engine/
-│   │   ├── packet/                 # Packet parsing, extraction, normalization
-│   │   ├── firewall/               # Rule evaluation, stateful tracking, blocker, state table
-│   │   ├── IDS/                    # Detection pipeline, detectors, explanations, suppression, dedupe
-│   │   ├── IPS/                    # Response controller, blocks, bans, allow-list, escalation
+│   │   ├── common/                 # Shared bounded TTL sliding-window primitives
+│   │   ├── packet/                 # IPv4/IPv6/TCP/UDP/ICMP normalization
+│   │   ├── firewall/               # Dynamic CIDR/port/direction policy & OS enforcer adapters
+│   │   ├── IDS/                    # All 9 rule detectors, pipeline, hot-reload, explanations, dedupe
+│   │   ├── IPS/                    # Response controller, persistent bans, allow-list, escalation
+│   │   ├── pipeline/               # Decoupled capture queue, processor, event sink, housekeeping
 │   │   ├── scoring/                # Threat scoring, severity, correlation, response engines
 │   │   ├── detection/anomaly/      # Statistical, contextual, isolation-forest detectors
 │   │   ├── features/               # Feature extraction and context building
-│   │   ├── flow/                   # Flow tracking and window aggregation
-│   │   ├── intelligence/           # Assets, attack graphs/stages, incidents, prediction, explainability
-│   │   ├── learning/               # Baselines, drift, feedback, poisoning/trust guards, audit logging
+│   │   ├── flow/                   # Bounded flow tracking and window aggregation
+│   │   ├── intelligence/           # Assets, attack graphs/stages, incidents, prediction
+│   │   ├── learning/               # Live EWMA baselines, drift, feedback, trust/poisoning guards, persistence
 │   │   ├── response/               # Autonomy/decision policies, simulation, shadow, verification, rollback
 │   │   ├── deception/              # Honeypot listener and manager
 │   │   ├── forensics/              # Replay engine and timeline builder
 │   │   ├── health/                 # Self-monitoring and security posture engine
-│   │   ├── models/                 # Model/dataset registry and governance
-│   │   ├── rules/                  # Versioned JSON rule packs (firewall, IDS, IPS, scoring)
+│   │   ├── models/                 # SQLite-backed model registry and governance
+│   │   ├── rules/                  # Checksummed JSON rule packs + manifest SHA-256 sync
 │   │   ├── evaluator.py            # Packet evaluation entry point
 │   │   └── policy_loader.py        # Policy loading helpers
 │   ├── sniffer/                    # Scapy sniffing helpers
@@ -165,7 +167,6 @@ Firewall/
 ├── docker-compose.yml              # Localhost-only Compose setup
 ├── docker/                         # nginx config and Docker notes
 ├── deploy/systemd/                 # Optional API and capture worker units
-├── PROJECT_MEMORY.md               # Detailed architecture/project reference
 └── README.md                       # This document
 ```
 
@@ -378,8 +379,9 @@ All REST routes are prefixed with `http://localhost:5000`. The WebSocket endpoin
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | GET | `/api/health` | Minimal public launcher check (`{"status":"ok"}`) |
-| GET | `/api/alerts` | IDS alerts |
-| GET | `/api/alerts/detection` | Rule-pack version and recent suppression events |
+| GET | `/api/alerts` | IDS alerts (with lifecycle status) |
+| POST | `/api/alerts/<id>/status` | Update alert status (`OPEN`, `ACKNOWLEDGED`, `RESOLVED`) |
+| GET | `/api/alerts/detection` | Rule-pack version (all 9 types) and recent suppression events |
 | GET | `/api/dashboard/alerts/recent` | Recent alerts for the dashboard |
 | GET | `/api/dashboard/stats` | Aggregate dashboard statistics |
 | GET | `/api/traffic` | Captured traffic entries |
@@ -408,16 +410,17 @@ All REST routes are prefixed with `http://localhost:5000`. The WebSocket endpoin
 | GET | `/api/assets` | Asset inventory |
 | GET / POST | `/api/assets/relationships` | Asset relationships |
 | POST | `/api/threat-hunt/query` | Threat hunt query |
-| GET | `/api/learning/baselines` | Behavioral baselines |
-| GET | `/api/learning/drift` | Drift status |
-| POST | `/api/learning/feedback` | Submit analyst feedback |
+| GET | `/api/learning/baselines` | Behavioral EWMA baselines & asset profiles |
+| GET | `/api/learning/drift` | Drift events (Page-Hinkley + port expansion) |
+| GET / POST | `/api/learning/feedback` | List or submit analyst feedback (auto-links 4D feature vector) |
+| POST | `/api/learning/retrain` | Fit and promote `IsolationForest` candidate model |
 | POST | `/api/learning/trust-gate` | Trust gate evaluation |
-| GET | `/api/learning/models` | Registered models |
+| GET | `/api/learning/models` | Registered models and online pipeline summary |
 | POST | `/api/simulation/simulate` | Simulate a response policy |
 | POST | `/api/simulation/counterfactual` | Counterfactual analysis |
 | GET / POST | `/api/responses/recommendations` | Response recommendations |
 | POST | `/api/responses/counterfactual` | Response counterfactuals |
-| GET | `/api/responses/deception` | Deception/honeypot status |
+| GET / POST | `/api/responses/deception` | List or deploy honeypot decoys |
 | GET / POST | `/api/responses/shadow` | Shadow evaluation |
 | POST | `/api/responses/shadow/promote` | Promote a shadow policy |
 | POST | `/api/responses/verify` | Verify a proposed response |
@@ -440,10 +443,12 @@ All REST routes are prefixed with `http://localhost:5000`. The WebSocket endpoin
 ## Configuration
 
 - **Firewall / IDS / IPS rules:** JSON files under `backend/engine/rules/` (`firewall/`, `IDS/`, `IPS/`, `scoring/`). Edit them directly or through the dashboard's **Rules Manager**.
-  - `firewall/rules.json` holds `blocked_ips` and `blocked_ports` lists used by the firewall engine.
-  - `backend/engine/rules/IDS/manifest.json` names the IDS rule files and their SHA-256 checksums. A missing or changed manifest/rule file fails fast at import instead of silently using partial rules.
+  - Dynamic firewall rules are persisted in SQLite (`firewall_rules`, seeded from `firewall/rules.json`) with CIDR, port, protocol, direction (`IN`/`OUT`/`BOTH`), action (`ALLOW`/`BLOCK`), and optional OS sync (`enforce_os`).
+  - `backend/engine/rules/IDS/manifest.json` names the IDS rule files and their SHA-256 checksums. Saving via `PUT /api/rules/ids/<file>` validates the schema, updates `manifest.json` atomically, and hot-reloads in memory; all 9 bundled rule types (`port_scan`, `udp_scan`, `stealth_scan`, `smb_enum`, `syn_flood`, `udp_flood`, `icmp_flood`, `http_flood`, `auth_brute_force`) are active (`auth_brute_force` uses connection-attempt SYN heuristics plus an optional log hook).
   - `backend/engine/rules/IDS/suppression.json` is an empty-by-default allow-list of source IPs/CIDRs and rule IDs. Suppression only filters alerts; it does not grant access or disable blocking.
   - Alerts include short machine-readable reasons such as observed count, threshold, and window. Raw packet payloads are not copied into reasons.
+- **Online ML & anomaly tuning:** `AdaptiveLearningPipeline` scores flows on close/checkpoints using EWMA baselines, `IsolationForest`, and contextual scoring, with poisoning protection (`TrustGate` + `PoisoningGuard`) and Page-Hinkley drift detection. Tune with `FIREWALL_ANOMALY_THRESHOLD` (default `0.85`), `FIREWALL_ML_WARMUP_SAMPLES` (`30`), `FIREWALL_ANOMALY_COOLDOWN_SECONDS` (`60`), `FIREWALL_ML_RETRAIN_MIN_SAMPLES` (`50`), and `FIREWALL_MODELS_DIR`.
+- **Authenticated WebSockets:** Socket.IO connections require an active authenticated Flask-Login session (`withCredentials: true`). Packet broadcasts are throttled to protect browser performance.
 - **Response safety:** `FIREWALL_RESPONSE_MODE` defaults to `shadow`, so detections only propose actions. `dry-run` behaves similarly; `approval` queues blocks for an admin; `auto` enforces only when the kill switch is off, the autonomy level permits the risk, the source is not allow-listed, and rate limits allow it. Invalid settings fail safe to `shadow`.
   - `backend/engine/rules/IPS/whitelist.json` accepts IPs and CIDRs. A `/0` entry or malformed file disables automated enforcement instead of allowing everything.
   - `FIREWALL_AUTONOMY_LEVEL` defaults to `LEVEL_1_RECOMMEND`, which permits detection but not enforcement. Raise it deliberately before using `auto` mode.
@@ -510,14 +515,8 @@ No hardcoded credentials or secrets are required to run the project. If you add 
 
 ## Documentation & Design References
 
-Additional design notes available in the repository. These are planning/review
-documents, not statements of delivered functionality:
+Additional documentation available in the repository:
 
-- `PROJECT_MEMORY.md` — architecture and subsystem reference
-- `file_structure.md` — current repository layout
 - `docs/architecture-audit.md` — architecture review
 - `docs/runbooks/` — local install, upgrade, backup/restore, and incident-triage guides
-- `docs/*-plan.md` and top-level `*_plan.md` files — future-phase plans
-
-Authentication is the final planned phase; none of these documents describe a
-production deployment or a completed security audit.
+- `SECURITY.md` and `CONTRIBUTING.md` — vulnerability reporting and contributor guidelines
