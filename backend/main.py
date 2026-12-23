@@ -1,5 +1,6 @@
 """CLI capture entrypoint delegating to the unified modular packet pipeline."""
 
+import logging
 import os
 import sys
 from pathlib import Path
@@ -12,5 +13,19 @@ os.chdir(BACKEND_DIR)
 from engine.pipeline.sniffer_runner import run_capture_loop  # noqa: E402
 
 
+def _configure_console_logging() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+        datefmt="%H:%M:%S",
+        stream=sys.stdout,
+    )
+
+
 if __name__ == "__main__":
-    run_capture_loop()
+    _configure_console_logging()
+    logging.getLogger("main").info("Starting ValaiAran packet capture pipeline")
+    try:
+        run_capture_loop()
+    except KeyboardInterrupt:
+        logging.getLogger("main").info("ValaiAran capture stopped")

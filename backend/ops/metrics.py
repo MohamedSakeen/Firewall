@@ -8,6 +8,7 @@ import threading
 
 COUNTER_NAMES = (
     "packets",
+    "packets_dropped",
     "alerts",
     "blocks",
     "unblocks",
