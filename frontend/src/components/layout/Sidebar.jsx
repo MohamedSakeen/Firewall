@@ -1,10 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useSelector } from 'react-redux';
 import { NavLink } from 'react-router-dom';
 import {
   LayoutDashboard, Activity, Shield, ShieldAlert, ShieldBan, Network,
   FileJson, ScrollText, Settings, Search, Server, ShieldCheck, Zap,
   Layers, Cpu, Eye, Menu, X
 } from 'lucide-react';
+import { fetchApprovals } from '../../services/api';
+import { selectIsAdmin } from '../../store/slices/authSlice';
 
 const navSections = [
   {
@@ -54,6 +57,25 @@ const navSections = [
 
 export default function Sidebar() {
   const [collapsed, setCollapsed] = useState(false);
+  const isAdmin = useSelector(selectIsAdmin);
+  const [pendingCount, setPendingCount] = useState(0);
+
+  useEffect(() => {
+    if (!isAdmin) return undefined;
+    let mounted = true;
+    const load = () => {
+      fetchApprovals()
+        .then((res) => { if (mounted) setPendingCount(Array.isArray(res?.approvals) ? res.approvals.length : 0); })
+        .catch(() => {});
+    };
+    const init = setTimeout(load, 0);
+    const interval = setInterval(load, 30000);
+    return () => {
+      mounted = false;
+      clearTimeout(init);
+      clearInterval(interval);
+    };
+  }, [isAdmin]);
 
   return (
     <div
@@ -105,7 +127,15 @@ export default function Sidebar() {
                     })}
                   >
                     <Icon size={16} className="shrink-0" style={{ marginRight: collapsed ? 0 : 8 }} />
-                    {!collapsed && <span className="whitespace-nowrap truncate">{item.label}</span>}
+                    {!collapsed && <span className="whitespace-nowrap truncate flex-1">{item.label}</span>}
+                    {item.path === '/ips' && pendingCount > 0 && (
+                      <span
+                        className={`font-mono text-[9px] font-semibold rounded-sm ${collapsed ? 'absolute right-2' : 'ml-1 px-1 py-0.5'}`}
+                        style={{ background: 'rgba(245,158,11,0.2)', color: 'var(--color-warning)' }}
+                      >
+                        {collapsed ? '•' : pendingCount}
+                      </span>
+                    )}
                   </NavLink>
                 );
               })}
