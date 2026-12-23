@@ -1,62 +1,51 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useSelector } from 'react-redux';
-import { Plus, Search, X, Trash2 } from 'lucide-react';
+import { Plus, Search, Trash2 } from 'lucide-react';
 import { fetchFirewallRules, addFirewallRule, deleteFirewallRule } from '../services/api';
 import { selectIsViewer, selectRole } from '../store/slices/authSlice';
 import Pagination from '../components/ui/Pagination';
 import ExportMenu from '../components/ui/ExportMenu';
 import RoleNotice from '../components/auth/RoleNotice';
-
-const display = (value) => value === null || value === undefined || value === '' ? '—' : value;
+import StatusBadge from '../components/ui/StatusBadge';
+import EmptyState from '../components/ui/EmptyState';
+import ConfirmButton from '../components/ui/ConfirmButton';
+import RuleModal from '../components/firewall/RuleModal';
+import { useToast } from '../components/ui/ToastProvider';
 
 const normalizeRules = (data) => {
-  const entries = [];
-
-  if (Array.isArray(data?.rules)) {
-    data.rules.forEach((rule, idx) => {
-      const src = rule.src ?? rule.source ?? rule.src_ip ?? '';
-      const port = rule.port ?? rule.dst_port ?? '';
-      entries.push({
-        id: display(rule.id ?? rule.rule_id),
-        type: display(rule.type ?? (src && port ? 'RULE' : src ? 'IP' : port ? 'PORT' : null)),
-        value: display(rule.value ?? src ?? port),
-        direction: display(rule.direction),
-        protocol: display(rule.protocol),
-        action: display(rule.action),
-        active: typeof rule.active === 'boolean' ? rule.active : typeof rule.enabled === 'boolean' ? rule.enabled : null,
-        deletePayload: { src: src || undefined, port: port !== '' ? String(port) : undefined },
-        key: rule.id ?? rule.rule_id ?? `rule-${idx}`,
-      });
-    });
+  if (Array.isArray(data?.rules) && data.rules.length > 0) {
+    return data.rules.map((rule, idx) => ({
+      rule_id: rule.rule_id || rule.id || `RULE-${idx}`,
+      src: rule.src || 'ANY',
+      port: rule.port ?? 'ANY',
+      protocol: rule.protocol || 'ANY',
+      direction: rule.direction || 'IN',
+      action: rule.action || 'BLOCK',
+      enabled: rule.enabled !== false,
+      enforce_os: Boolean(rule.enforce_os),
+      description: rule.description || '',
+    }));
   }
-
-  (data?.blocked_ips || []).forEach((ip, idx) => {
-    entries.push({
-      id: '—', type: 'IP', value: display(ip), direction: '—', protocol: '—', action: '—', active: null,
-      deletePayload: { src: ip }, key: `ip-${idx}-${ip}`,
-    });
+  const fallback = [];
+  (data?.blocked_ips || []).forEach((ip) => {
+    fallback.push({ rule_id: null, src: ip, port: 'ANY', protocol: 'ANY', direction: 'IN', action: 'BLOCK', enabled: true, enforce_os: false, description: '' });
   });
-
-  (data?.blocked_ports || []).forEach((port, idx) => {
-    entries.push({
-      id: '—', type: 'PORT', value: display(port), direction: '—', protocol: '—', action: '—', active: null,
-      deletePayload: { port: String(port) }, key: `port-${idx}-${port}`,
-    });
+  (data?.blocked_ports || []).forEach((port) => {
+    fallback.push({ rule_id: null, src: 'ANY', port, protocol: 'ANY', direction: 'IN', action: 'BLOCK', enabled: true, enforce_os: false, description: '' });
   });
-
-  return entries;
+  return fallback;
 };
 
 export default function Firewall() {
   const role = useSelector(selectRole);
   const isViewer = useSelector(selectIsViewer);
+  const { showToast } = useToast();
   const [rules, setRules] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [filterText, setFilterText] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
-  const [newRule, setNewRule] = useState({ src: '', port: '' });
   const pageSize = 50;
 
   const loadRules = useCallback(async () => {
@@ -76,58 +65,56 @@ export default function Firewall() {
     return () => clearTimeout(timer);
   }, [loadRules]);
 
-  const handleAddRule = async (e) => {
-    e.preventDefault();
-    const src = newRule.src.trim();
-    const port = newRule.port.trim();
-    if (!src && !port) return;
-    const payload = {};
-    if (src) payload.src = src;
-    if (port) payload.port = port;
+  const handleAddRule = async (payload) => {
     try {
-      await addFirewallRule(payload);
+      const res = await addFirewallRule(payload);
       setModalOpen(false);
-      setNewRule({ src: '', port: '' });
-      setError(null);
       await loadRules();
-    } catch {
-      setError('Unable to add firewall rule');
+      const osEnf = res?.os_enforcement;
+      if (osEnf && !osEnf.ok) {
+        showToast(`Rule saved in policy, OS sync failed: ${osEnf.message}`, 'warning');
+      } else if (osEnf?.ok) {
+        showToast('Rule saved and applied to OS firewall', 'success');
+      } else {
+        showToast('Firewall rule saved and hot-reloaded', 'success');
+      }
+    } catch (err) {
+      const msg = err?.response?.data?.error || 'Unable to add firewall rule';
+      showToast(msg, 'error');
     }
   };
 
   const handleDeleteRule = async (rule) => {
+    const payload = rule.rule_id
+      ? { rule_id: rule.rule_id }
+      : {
+          ...(rule.src && rule.src !== 'ANY' ? { src: rule.src } : {}),
+          ...(rule.port && rule.port !== 'ANY' ? { port: rule.port } : {}),
+        };
     try {
-      await deleteFirewallRule(rule.deletePayload);
-      setError(null);
+      await deleteFirewallRule(payload);
       await loadRules();
+      showToast('Firewall rule deleted', 'success');
     } catch {
-      setError('Unable to delete firewall rule');
+      showToast('Unable to delete firewall rule', 'error');
     }
   };
 
-  const handleFilterChange = (val) => {
-    setFilterText(val);
-    setCurrentPage(1);
-  };
-
-  const filteredRules = rules.filter(r =>
-    [r.type, r.value, r.direction, r.protocol, r.action].some(v => v?.toLowerCase().includes(filterText.toLowerCase()))
+  const q = filterText.trim().toLowerCase();
+  const filteredRules = rules.filter((r) =>
+    !q || [r.rule_id, r.src, String(r.port), r.protocol, r.direction, r.action, r.description]
+      .some((v) => String(v || '').toLowerCase().includes(q))
   );
 
   const startIndex = (currentPage - 1) * pageSize;
   const pagedRules = filteredRules.slice(startIndex, startIndex + pageSize);
 
-  const inputStyle = {
-    background: 'var(--bg-inset)', border: '1px solid var(--border-strong)', color: 'var(--text-primary)',
-    borderRadius: 'var(--radius)', fontSize: '13px', padding: '6px 10px', outline: 'none', width: '100%',
-  };
-
   return (
     <div className="space-y-4">
-      <div className="flex justify-between items-center">
+      <div className="flex justify-between items-center gap-3">
         <div>
           <h1 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-heading)]">Firewall Rules</h1>
-          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">Blocked addresses and port restrictions reported by the firewall</p>
+          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">Dynamic CIDR, port, protocol, and directional policy with optional OS sync</p>
         </div>
         <div className="flex items-center gap-2">
           <ExportMenu
@@ -135,17 +122,18 @@ export default function Firewall() {
             data={filteredRules}
             currentPageData={pagedRules}
             columns={[
-              { key: 'id', label: 'Rule ID' },
-              { key: 'type', label: 'Type' },
-              { key: 'value', label: 'Value' },
-              { key: 'direction', label: 'Direction' },
+              { key: 'rule_id', label: 'Rule ID' },
+              { key: 'src', label: 'Source' },
+              { key: 'port', label: 'Port' },
               { key: 'protocol', label: 'Protocol' },
+              { key: 'direction', label: 'Direction' },
               { key: 'action', label: 'Action' },
-              { key: 'active', label: 'Status' },
+              { key: 'enforce_os', label: 'OS Sync' },
             ]}
           />
           {!isViewer && (
             <button
+              type="button"
               onClick={() => setModalOpen(true)}
               className="flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded transition-colors"
               style={{ background: 'var(--color-primary)', color: '#fff' }}
@@ -171,10 +159,10 @@ export default function Firewall() {
             <input
               type="text"
               value={filterText}
-              onChange={e => handleFilterChange(e.target.value)}
-              placeholder="Filter rules..."
+              onChange={(e) => { setFilterText(e.target.value); setCurrentPage(1); }}
+              placeholder="Filter IP, CIDR, port, proto..."
               className="text-xs rounded pl-7 pr-2 py-1 outline-none font-mono"
-              style={{ background: 'var(--bg-inset)', border: '1px solid var(--border-strong)', color: 'var(--text-primary)', width: 200 }}
+              style={{ background: 'var(--bg-inset)', border: '1px solid var(--border-strong)', color: 'var(--text-primary)', width: 230 }}
             />
           </div>
           <span className="text-[11px] font-mono text-[var(--text-muted)]">{filteredRules.length} rules</span>
@@ -184,41 +172,48 @@ export default function Firewall() {
           <table className="w-full text-left">
             <thead>
               <tr style={{ background: 'var(--bg-inset)', borderBottom: '1px solid var(--border-subtle)' }}>
-                {['ID', 'Type', 'Value', 'Direction', 'Protocol', 'Action', 'Status', ''].map(h => (
+                {['Rule ID', 'Source / CIDR', 'Port', 'Proto', 'Dir', 'Action', 'OS Sync', ''].map((h) => (
                   <th key={h} className="px-3 py-2 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">{h}</th>
                 ))}
               </tr>
             </thead>
-            <tbody className="text-sm font-mono">
+            <tbody className="text-xs font-mono">
               {loading && (
-                <tr><td className="px-3 py-6 text-center text-sm font-sans text-[var(--text-muted)]" colSpan={8}>Loading...</td></tr>
+                <tr><td className="px-3 py-6 text-center text-xs font-sans text-[var(--text-muted)]" colSpan={8}>Loading...</td></tr>
               )}
               {!loading && filteredRules.length === 0 && (
-                <tr><td className="px-3 py-6 text-center text-sm font-sans text-[var(--text-muted)]" colSpan={8}>No firewall rules configured</td></tr>
+                <tr><td colSpan={8}><EmptyState title="No firewall rules configured" detail="Add a CIDR, IP, or port rule to begin filtering" /></td></tr>
               )}
-              {pagedRules.map(rule => (
-                <tr key={rule.key} className="transition-colors" style={{ borderBottom: '1px solid var(--border-subtle)' }}
+              {pagedRules.map((rule, idx) => (
+                <tr
+                  key={rule.rule_id || `${rule.src}-${rule.port}-${idx}`}
+                  className="transition-colors"
+                  style={{ borderBottom: '1px solid var(--border-subtle)' }}
                   onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--bg-elevated)'; }}
                   onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
                 >
-                  <td className="px-3 py-2 text-xs text-[var(--text-muted)]">{rule.id}</td>
-                  <td className="px-3 py-2 text-xs" style={{ color: 'var(--color-primary)' }}>{rule.type}</td>
-                  <td className="px-3 py-2 text-xs text-[var(--text-primary)]">{rule.value}</td>
-                  <td className="px-3 py-2 text-xs">{rule.direction}</td>
-                  <td className="px-3 py-2 text-xs">{rule.protocol}</td>
-                  <td className="px-3 py-2 text-xs">{rule.action}</td>
-                  <td className="px-3 py-2 text-[11px]" style={{ color: rule.active === null ? 'var(--text-muted)' : rule.active ? 'var(--color-success)' : 'var(--color-threat)' }}>
-                    {rule.active === null ? '—' : rule.active ? 'ACTIVE' : 'INACTIVE'}
+                  <td className="px-3 py-2 text-[var(--text-muted)]">{rule.rule_id || '—'}</td>
+                  <td className="px-3 py-2 text-[var(--text-primary)]">{rule.src}</td>
+                  <td className="px-3 py-2 text-[var(--text-secondary)]">{String(rule.port)}</td>
+                  <td className="px-3 py-2 text-[var(--text-secondary)]">{rule.protocol}</td>
+                  <td className="px-3 py-2 text-[var(--text-secondary)]">{rule.direction}</td>
+                  <td className="px-3 py-2"><StatusBadge value={rule.action} /></td>
+                  <td className="px-3 py-2">
+                    <span className="text-[10px] font-mono" style={{ color: rule.enforce_os ? 'var(--color-success)' : 'var(--text-muted)' }}>
+                      {rule.enforce_os ? 'OS' : 'POLICY'}
+                    </span>
                   </td>
                   <td className="px-3 py-2 text-right">
                     {!isViewer && (
-                      <button
-                        onClick={() => handleDeleteRule(rule)}
+                      <ConfirmButton
+                        confirmLabel="Delete?"
+                        onConfirm={() => handleDeleteRule(rule)}
                         title="Delete rule"
-                        className="p-1 rounded transition-colors text-[var(--text-muted)] hover:text-[var(--color-threat)]"
+                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[10px] font-sans"
+                        style={{ color: 'var(--text-muted)' }}
                       >
-                        <Trash2 size={14} />
-                      </button>
+                        <Trash2 size={13} />
+                      </ConfirmButton>
                     )}
                   </td>
                 </tr>
@@ -236,31 +231,7 @@ export default function Firewall() {
       </div>
 
       {modalOpen && !isViewer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.6)' }}>
-          <div className="w-full max-w-md rounded overflow-hidden" style={{ background: 'var(--bg-panel)', border: '1px solid var(--border-strong)' }}>
-            <form onSubmit={handleAddRule}>
-              <div className="px-4 py-3 flex justify-between items-center" style={{ borderBottom: '1px solid var(--border-subtle)', background: 'var(--bg-inset)' }}>
-                <span className="text-sm font-semibold text-[var(--text-heading)]">Add Firewall Rule</span>
-                <button type="button" onClick={() => setModalOpen(false)} className="text-[var(--text-muted)]"><X size={16} /></button>
-              </div>
-              <div className="p-4 space-y-3">
-                <div>
-                  <label className="block text-[11px] font-medium mb-1 text-[var(--text-muted)]">Source IP / CIDR to Block</label>
-                  <input type="text" value={newRule.src} onChange={e => setNewRule({ ...newRule, src: e.target.value })} placeholder="IP address or CIDR" style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }} />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium mb-1 text-[var(--text-muted)]">Port to Block</label>
-                  <input type="number" min="1" max="65535" value={newRule.port} onChange={e => setNewRule({ ...newRule, port: e.target.value })} placeholder="Port" style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }} />
-                </div>
-                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Provide at least one value. Unsupported rule fields are not displayed.</div>
-              </div>
-              <div className="px-4 py-3 flex justify-end gap-2" style={{ borderTop: '1px solid var(--border-subtle)', background: 'var(--bg-inset)' }}>
-                <button type="button" onClick={() => setModalOpen(false)} className="px-3 py-1.5 text-xs font-medium rounded transition-colors text-[var(--text-secondary)]">Cancel</button>
-                <button type="submit" disabled={!newRule.src.trim() && !newRule.port.trim()} className="px-3 py-1.5 text-xs font-medium rounded transition-colors disabled:opacity-50" style={{ background: 'var(--color-primary)', color: '#fff' }}>Save Rule</button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <RuleModal onClose={() => setModalOpen(false)} onSave={handleAddRule} />
       )}
     </div>
   );
