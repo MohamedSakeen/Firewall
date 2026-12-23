@@ -14,6 +14,7 @@ from engine.detection.anomaly.isolation_forest_detector import IsolationForestAn
 from engine.detection.anomaly.statistical_detector import StatisticalAnomalyDetector
 from engine.detection.anomaly.unified_event import EventEvidenceBuilder, UnifiedSecurityEvent
 from engine.features.feature_extractor import global_feature_extractor
+from engine.IDS.dedupe import AlertDeduplicator
 from engine.learning.baseline.asset_profile import AssetProfile
 from engine.learning.baseline.statistical_baseline import StatisticalBaseline
 from engine.learning.drift.drift_detector import ConceptDriftDetector
@@ -26,8 +27,12 @@ from engine.models.governance import global_governance_manager
 logger = logging.getLogger(__name__)
 
 FEATURE_METRICS = ("packets_per_second", "bytes_per_second", "syn_ratio", "rst_ratio")
-DEFAULT_ANOMALY_THRESHOLD = 0.75
+DEFAULT_ANOMALY_THRESHOLD = 0.85
 DEFAULT_MIN_RETRAIN_SAMPLES = 50
+DEFAULT_MIN_WARMUP_SAMPLES = 30
+DEFAULT_ALERT_COOLDOWN_SECONDS = 60.0
+DEFAULT_MIN_ALERT_PACKETS = 5
+DEFAULT_MIN_ALERT_DURATION = 1.0
 DEFAULT_MAX_ASSETS = 2_000
 DEFAULT_MAX_TRAINING_BUFFER = 5_000
 
@@ -57,6 +62,8 @@ class AdaptiveLearningPipeline:
         models_dir=None,
         anomaly_threshold=None,
         min_retrain_samples=None,
+        min_warmup_samples=None,
+        alert_cooldown_seconds=None,
         persist=True,
         event_callback=None,
     ):
@@ -73,6 +80,17 @@ class AdaptiveLearningPipeline:
             if min_retrain_samples is None
             else int(min_retrain_samples)
         )
+        self.min_warmup_samples = (
+            _env_int("FIREWALL_ML_WARMUP_SAMPLES", DEFAULT_MIN_WARMUP_SAMPLES)
+            if min_warmup_samples is None
+            else int(min_warmup_samples)
+        )
+        self.alert_cooldown_seconds = (
+            _env_float("FIREWALL_ANOMALY_COOLDOWN_SECONDS", DEFAULT_ALERT_COOLDOWN_SECONDS)
+            if alert_cooldown_seconds is None
+            else float(alert_cooldown_seconds)
+        )
+        self._alert_deduplicator = AlertDeduplicator(max_entries=5_000)
         self.event_callback = event_callback
 
         self.baselines: dict[str, StatisticalBaseline] = {}
@@ -96,6 +114,8 @@ class AdaptiveLearningPipeline:
         loaded_baselines, loaded_profiles = load_learning_state(self.models_dir)
         self.baselines.update(loaded_baselines)
         self.profiles.update(loaded_profiles)
+        for ip in set(self.baselines) | set(self.profiles):
+            self.drift_detectors.setdefault(ip, ConceptDriftDetector(delta=0.5, threshold=25.0))
         model_path = self.models_dir / "isolation_forest.joblib"
         if self.isolation_forest.load(model_path):
             self.model_version = max(1, self.model_version)
@@ -117,15 +137,17 @@ class AdaptiveLearningPipeline:
                 logger.debug("learning event callback failed for %s", topic)
 
     def _ensure_asset_state(self, ip, role="OBSERVED_ENDPOINT", criticality="MEDIUM"):
+        if ip not in self.baselines and len(self.baselines) >= DEFAULT_MAX_ASSETS:
+            oldest = min(self.profiles, key=lambda k: self.profiles[k].last_updated, default=None)
+            if oldest:
+                self.baselines.pop(oldest, None)
+                self.profiles.pop(oldest, None)
+                self.drift_detectors.pop(oldest, None)
         if ip not in self.baselines:
-            if len(self.baselines) >= DEFAULT_MAX_ASSETS:
-                oldest = min(self.profiles, key=lambda k: self.profiles[k].last_updated, default=None)
-                if oldest:
-                    self.baselines.pop(oldest, None)
-                    self.profiles.pop(oldest, None)
-                    self.drift_detectors.pop(oldest, None)
             self.baselines[ip] = StatisticalBaseline(alpha=0.1)
+        if ip not in self.profiles:
             self.profiles[ip] = AssetProfile(ip=ip, role=role, criticality=criticality)
+        if ip not in self.drift_detectors:
             self.drift_detectors[ip] = ConceptDriftDetector(delta=0.5, threshold=25.0)
         return self.baselines[ip], self.profiles[ip], self.drift_detectors[ip]
 
@@ -159,41 +181,55 @@ class AdaptiveLearningPipeline:
             )
 
             anomaly_event = None
-            if final_score >= self.anomaly_threshold:
-                evidence = EventEvidenceBuilder.build_evidence({
-                    "stat_score": stat_score,
-                    "iforest_score": iforest_score,
-                    "max_z_score": stat_details.get("max_z_score"),
-                    "context_reasons": context_details.get("reasons", []),
-                })
-                severity = "CRITICAL" if final_score >= 0.92 else ("HIGH" if final_score >= 0.85 else "MEDIUM")
-                evt = UnifiedSecurityEvent(
-                    event_type="BEHAVIORAL_ANOMALY",
-                    source_ip=flow_dict.get("src_ip") or asset_ip,
-                    destination_ip=flow_dict.get("dst_ip") or "0.0.0.0",
-                    source_port=flow_dict.get("src_port") or 0,
-                    destination_port=flow_dict.get("dst_port") or 0,
-                    protocol=flow_dict.get("protocol") or "IP",
-                    asset_id=f"ASSET-{asset_ip}",
-                    flow_id=flow_dict.get("flow_id"),
-                    detector="AdaptiveAnomalyPipeline",
-                    severity=severity,
-                    anomaly_score=final_score,
-                    threat_score=int(round(final_score * 100)),
-                    confidence=max(0.5, min(0.99, profile.confidence or 0.5)),
-                    evidence=evidence,
-                    source_category="anomaly",
-                    recommended_action="INVESTIGATE" if severity == "MEDIUM" else "TEMPORARY_BLOCK",
+            flow_pkts = int(flow_dict.get("packet_count") or 0)
+            flow_dur = float(flow_dict.get("duration") or 0.0)
+            warmed_up = profile.sample_count >= self.min_warmup_samples
+            mature_flow = flow_pkts >= DEFAULT_MIN_ALERT_PACKETS and flow_dur >= DEFAULT_MIN_ALERT_DURATION
+            if warmed_up and mature_flow and final_score >= self.anomaly_threshold:
+                dedupe_key = (
+                    flow_dict.get("src_ip") or asset_ip,
+                    flow_dict.get("dst_ip") or "0.0.0.0",
+                    flow_dict.get("dst_port") or 0,
+                    "BEHAVIORAL_ANOMALY",
                 )
-                anomaly_event = evt.to_dict()
-                self.recent_vectors[evt.event_id] = vec
-                if len(self.recent_vectors) > 2000:
-                    self.recent_vectors.pop(next(iter(self.recent_vectors)))
-                self._emit("anomaly.detected", anomaly_event)
+                if self._alert_deduplicator.should_emit(dedupe_key, self.alert_cooldown_seconds):
+                    evidence = EventEvidenceBuilder.build_evidence({
+                        "stat_score": stat_score,
+                        "iforest_score": iforest_score,
+                        "max_z_score": stat_details.get("max_z_score"),
+                        "context_reasons": context_details.get("reasons", []),
+                    })
+                    severity = "CRITICAL" if final_score >= 0.95 else ("HIGH" if final_score >= 0.90 else "MEDIUM")
+                    evt = UnifiedSecurityEvent(
+                        event_type="BEHAVIORAL_ANOMALY",
+                        source_ip=flow_dict.get("src_ip") or asset_ip,
+                        destination_ip=flow_dict.get("dst_ip") or "0.0.0.0",
+                        source_port=flow_dict.get("src_port") or 0,
+                        destination_port=flow_dict.get("dst_port") or 0,
+                        protocol=flow_dict.get("protocol") or "IP",
+                        asset_id=f"ASSET-{asset_ip}",
+                        flow_id=flow_dict.get("flow_id"),
+                        detector="AdaptiveAnomalyPipeline",
+                        severity=severity,
+                        anomaly_score=final_score,
+                        threat_score=int(round(final_score * 100)),
+                        confidence=max(0.5, min(0.99, profile.confidence or 0.5)),
+                        evidence=evidence,
+                        source_category="anomaly",
+                        recommended_action="INVESTIGATE" if severity == "MEDIUM" else "TEMPORARY_BLOCK",
+                    )
+                    anomaly_event = evt.to_dict()
+                    self.recent_vectors[evt.event_id] = vec
+                    if len(self.recent_vectors) > 2000:
+                        self.recent_vectors.pop(next(iter(self.recent_vectors)))
+                    self._emit("anomaly.detected", anomaly_event)
 
             # Anti-poisoning trust gate before updating baselines or ML buffer.
+            # During initial cold-start warmup, still learn non-malicious traffic
+            # so normal HTTPS bursts don't permanently freeze baselines at idle rates.
+            effective_score = final_score if warmed_up else min(final_score, 0.25)
             observation = {
-                "anomaly_score": final_score,
+                "anomaly_score": effective_score,
                 "is_quarantined": is_quarantined,
                 "is_known_malicious": is_known_malicious,
                 "is_active_incident": is_active_incident,

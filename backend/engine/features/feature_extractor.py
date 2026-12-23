@@ -23,8 +23,10 @@ class FeatureExtractor:
 
     def extract_from_flow(self, flow_dict):
         """Extracts features from a single flow dict."""
-        pkts = flow_dict.get("packet_count", 1)
-        dur = max(0.001, flow_dict.get("duration", 0.001))
+        pkts = max(1, int(flow_dict.get("packet_count", 1) or 1))
+        # Clamp minimum duration to 0.25s so sub-millisecond packet bursts do
+        # not inflate packets_per_second / bytes_per_second by 1000x.
+        dur = max(0.25, float(flow_dict.get("duration") or 0.0))
         bytes_total = flow_dict.get("bytes_sent", 0) + flow_dict.get("bytes_received", 0)
 
         context = self.context_builder.build_context(

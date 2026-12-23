@@ -4,22 +4,22 @@ from __future__ import annotations
 
 import logging
 
-from api.services.live_store import global_live_store, packet_direction
+from api.services import live_store as live_store_mod
 from engine.deception.honeypot_manager import global_deception_manager
-from engine.firewall.engine import check_packet
-from engine.flow.flow_tracker import global_flow_tracker
-from engine.flow.window_aggregator import global_window_aggregator
-from engine.IDS.detection_pipeline import run_detection_pipeline
-from engine.intelligence.assets.asset_manager import global_asset_manager
-from engine.intelligence.correlation.event_correlator import global_event_correlator
-from engine.IPS.ban_tracker import get_ban
+from engine.firewall import engine as firewall_mod
+from engine.flow import flow_tracker as flow_mod
+from engine.flow import window_aggregator as window_mod
+from engine.IDS import detection_pipeline as detection_mod
+from engine.intelligence.assets import asset_manager as asset_mod
+from engine.intelligence.correlation import event_correlator as correlation_mod
+from engine.IPS import ban_tracker as ban_mod
 from engine.IPS.ips_pipeline import process_ips_action
 from engine.learning.pipeline import global_learning_pipeline
-from engine.packet.packet_normalizer import normalize_packet
+from engine.packet import packet_normalizer as normalizer_mod
 from engine.pipeline.event_sink import EventSink, global_event_sink
 from engine.response.shadow.shadow_evaluator import global_shadow_evaluator
-from engine.scoring.score_engine import calculate_threat_score
-from engine.scoring.threat_tracker import get_threat_event
+from engine.scoring import score_engine as score_mod
+from engine.scoring import threat_tracker as tracker_mod
 from ops import alerts as ops_alerts
 from ops import metrics as ops_metrics
 from storage.repositories.alerts_repo import save_alert as persist_alert_state
@@ -29,9 +29,9 @@ logger = logging.getLogger(__name__)
 
 
 def _register_observed_asset(ip: str | None, direction: str) -> None:
-    if not ip or ip in global_asset_manager.assets:
+    if not ip or ip in asset_mod.global_asset_manager.assets:
         return
-    asset = global_asset_manager.register_asset(
+    asset = asset_mod.global_asset_manager.register_asset(
         ip,
         hostname="",
         role="OBSERVED_ENDPOINT",
@@ -39,10 +39,11 @@ def _register_observed_asset(ip: str | None, direction: str) -> None:
         segment="LOCAL" if direction in ("RX", "INTERNAL", "TX") else "REMOTE",
         owner="UNKNOWN",
     )
-    try:
-        upsert_asset(asset)
-    except Exception:
-        logger.debug("could not persist observed asset %s", ip)
+    if asset:
+        try:
+            upsert_asset(asset)
+        except Exception:
+            logger.debug("could not persist observed asset %s", ip)
 
 
 class PacketProcessor:
@@ -56,12 +57,12 @@ class PacketProcessor:
     def _on_learning_event(self, topic: str, payload: dict) -> None:
         self.event_sink.broadcast(topic, payload)
         if topic == "anomaly.detected" and isinstance(payload, dict):
-            global_live_store.record_security_event(payload)
+            live_store_mod.global_live_store.record_security_event(payload)
             self.event_sink.broadcast("security_event", payload)
             self.event_sink.enqueue_event("security_event", payload)
 
     def process_scapy_packet(self, packet) -> dict | None:
-        normalized = normalize_packet(packet)
+        normalized = normalizer_mod.normalize_packet(packet)
         if not normalized.get("src_ip") or not normalized.get("dst_ip"):
             return None
         try:
@@ -79,29 +80,29 @@ class PacketProcessor:
             return None
 
         ops_metrics.increment("packets")
-        direction = packet_direction(src_ip, dst_ip)
+        direction = live_store_mod.packet_direction(src_ip, dst_ip)
         _register_observed_asset(src_ip, direction)
         _register_observed_asset(dst_ip, direction)
 
         # 1. Flow tracking + sliding window sampling
-        flow = global_flow_tracker.process_packet(normalized)
+        flow = flow_mod.global_flow_tracker.process_packet(normalized)
         flow_dict = flow.to_dict() if flow is not None else None
         if flow_dict is not None:
-            global_window_aggregator.add_flow_sample(flow_dict)
+            window_mod.global_window_aggregator.add_flow_sample(flow_dict)
 
         # 2. Live firewall policy check (dynamic rules, CIDR, protocol, direction)
         try:
-            firewall_result = check_packet(
+            firewall_result = firewall_mod.check_packet(
                 src_ip,
                 normalized.get("dst_port"),
                 protocol=normalized.get("protocol"),
                 direction=direction if direction in ("IN", "OUT") else "IN",
             )
         except TypeError:
-            firewall_result = check_packet(src_ip, normalized.get("dst_port"))
+            firewall_result = firewall_mod.check_packet(src_ip, normalized.get("dst_port"))
 
         # 3. IDS detection across all 9 rule types
-        alerts = run_detection_pipeline(normalized, raw_packet)
+        alerts = detection_mod.run_detection_pipeline(normalized, raw_packet)
         is_malicious = bool(alerts)
 
         # 4. Shadow rule evaluation (non-blocking hit counting)
@@ -129,19 +130,28 @@ class PacketProcessor:
             process_ips_action(src_ip, "critical", reason="Honeypot decoy interaction")
 
         # 6. Live adaptive ML / baseline / drift pipeline
+        # Score flows on close or periodic checkpoints — never on every raw packet.
         if flow_dict is not None:
-            ban = get_ban(src_ip)
-            global_learning_pipeline.process_flow(
-                flow_dict,
-                is_quarantined=ban is not None,
-                is_known_malicious=is_malicious,
-                is_active_incident=src_ip in global_event_correlator.active_incidents,
+            flow_pkts = int(flow_dict.get("packet_count") or 0)
+            should_sample = (
+                flow_dict.get("state") == "CLOSED"
+                or flow_pkts == 5
+                or (flow_pkts > 0 and flow_pkts % 25 == 0)
+                or is_malicious
             )
+            if should_sample:
+                ban = ban_mod.get_ban(src_ip)
+                global_learning_pipeline.process_flow(
+                    flow_dict,
+                    is_quarantined=ban is not None,
+                    is_known_malicious=is_malicious,
+                    is_active_incident=src_ip in correlation_mod.global_event_correlator.active_incidents,
+                )
 
         # 7. Telemetry recording & batched persistence
-        threat_events = get_threat_event(src_ip)
-        score = calculate_threat_score(threat_events) if threat_events else 0
-        entry = global_live_store.record_packet(
+        threat_events = tracker_mod.get_threat_event(src_ip)
+        score = score_mod.calculate_threat_score(threat_events) if threat_events else 0
+        entry = live_store_mod.global_live_store.record_packet(
             normalized, normalized.get("size", 0), firewall_result, score
         )
         self.event_sink.maybe_broadcast_packet(entry)
@@ -160,9 +170,9 @@ class PacketProcessor:
         # 8. Alert persistence, correlation, and broadcasts
         for alert in alerts:
             ops_metrics.increment("alerts")
-            ban = get_ban(src_ip)
+            ban = ban_mod.get_ban(src_ip)
             action = "BLOCK" if ban else "ALERT"
-            record, event = global_live_store.record_alert(
+            record, event = live_store_mod.global_live_store.record_alert(
                 alert,
                 destination_ip=dst_ip,
                 destination_port=normalized.get("dst_port"),
@@ -187,7 +197,7 @@ class PacketProcessor:
                 except Exception:
                     pass
 
-            incident = global_event_correlator.process_alert(record)
+            incident = correlation_mod.global_event_correlator.process_alert(record)
             self.event_sink.broadcast("alert", record)
             self.event_sink.broadcast("security_event", event)
             self.event_sink.enqueue_event("alert", {

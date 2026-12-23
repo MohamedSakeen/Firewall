@@ -52,3 +52,53 @@ def test_online_learning_retrains_persists_and_reloads(monkeypatch, tmp_path):
     reloaded = AdaptiveLearningPipeline(models_dir=tmp_path, persist=True)
     assert reloaded.isolation_forest.fitted is True
     assert reloaded.get_baseline_for("10.1.0.5") is not None
+    # Processing a flow for a reloaded IP must not raise KeyError on drift_detectors.
+    post_reload = reloaded.process_flow(_normal_flow(100))
+    assert post_reload is not None and post_reload["asset_ip"] == "10.1.0.5"
+
+
+def test_warmup_and_cooldown_prevent_anomaly_alert_storm(tmp_path):
+    emitted = []
+    pipe = AdaptiveLearningPipeline(
+        models_dir=tmp_path,
+        min_warmup_samples=20,
+        min_retrain_samples=100,
+        alert_cooldown_seconds=60.0,
+        persist=False,
+        event_callback=lambda topic, payload: emitted.append(topic),
+    )
+
+    # Burst during warmup must NOT trigger false-positive CRITICAL alerts.
+    for i in range(15):
+        flow = _normal_flow(i)
+        flow["duration"] = 0.002
+        flow["packet_count"] = 20
+        res = pipe.process_flow(flow)
+        assert res["anomaly_event"] is None
+
+    assert emitted.count("anomaly.detected") == 0
+
+    # Even after warmup, extreme spikes on same (src, dst, port) emit at most once per cooldown window.
+    for i in range(20, 30):
+        flow = _normal_flow(i)
+        pipe.process_flow(flow)
+
+    for i in range(5):
+        spike = {
+            "flow_id": f"SPK-{i}",
+            "src_ip": "10.1.0.5",
+            "dst_ip": "10.1.0.10",
+            "src_port": 55000 + i,
+            "dst_port": 443,
+            "protocol": "TCP",
+            "packet_count": 5000,
+            "duration": 2.0,
+            "bytes_sent": 5_000_000,
+            "bytes_received": 500,
+            "syn_count": 4000,
+            "rst_count": 500,
+            "ack_count": 100,
+        }
+        pipe.process_flow(spike)
+
+    assert emitted.count("anomaly.detected") <= 1
